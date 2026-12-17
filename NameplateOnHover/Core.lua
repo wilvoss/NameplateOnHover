@@ -35,7 +35,7 @@ ns.RELATIONSHIPS = {
 -- Modifier keys that can be required for hovering to show the plate.
 ns.MODIFIERS = {
     { key = "SHIFT", label = "Shift", isDown = IsShiftKeyDown },
-    { key = "CTRL",  label = "Control", isDown = IsControlKeyDown },
+    { key = "CTRL",  label = "Ctl", isDown = IsControlKeyDown },
     { key = "ALT",   label = "Alt", isDown = IsAltKeyDown },
 }
 
@@ -277,11 +277,27 @@ local function OtherFaction(unit)
     if not (okTheirs and okMine) or IsSecret(theirs) or IsSecret(theirsName) or IsSecret(mine) then return nil end
     if (theirs == "Alliance" or theirs == "Horde") and theirs ~= mine then return theirsName or theirs end
 end
-ns.OtherFaction = OtherFaction -- the plate reddens their names
+ns.OtherFaction = OtherFaction -- the plate colours their names by threat
+
+-- Flagged for PvP, or you can attack them: their name and faction label go red, not yellow.
+function ns.IsPvPThreat(unit)
+    return Bool(UnitIsPVP, unit) == true or Bool(UnitCanAttack, "player", unit) == true
+end
+
+-- The colour code for an other-faction label: red for a PvP threat, otherwise the yellow the
+-- game's own nameplates give their names (their selection colour; plain yellow if it's secret).
+local function FactionColorCode(unit)
+    if ns.IsPvPThreat(unit) then return "|cffff4040" end
+    local ok, r, g, b = pcall(UnitSelectionColor, unit, true)
+    if ok and r and not (IsSecret(r) or IsSecret(g) or IsSecret(b)) then
+        return ("|cff%02x%02x%02x"):format(r * 255, g * 255, b * 255)
+    end
+    return "|cffffff00"
+end
 
 -- The groups this unit is in, as a short list for under the plate ("Friend, Guild"), or nil.
 -- Every group that applies is named, ticked under Always Revealed or not. A player from the
--- other faction gets their faction's name, in red. "Subgroup" only means something in a raid,
+-- other faction gets their faction's name, red or yellow like their name. "Subgroup" only means something in a raid,
 -- and there it replaces "Group" for your own five.
 function ns.GroupLabels(unit)
     local inRaid = Bool(IsInRaid) == true
@@ -298,7 +314,7 @@ function ns.GroupLabels(unit)
         if applies[info.key] then names[#names + 1] = info.short end
     end
     local faction = OtherFaction(unit)
-    if faction then names[#names + 1] = "|cffff4040" .. faction .. "|r" end
+    if faction then names[#names + 1] = FactionColorCode(unit) .. faction .. "|r" end
     return #names > 0 and table.concat(names, ", ") or nil
 end
 

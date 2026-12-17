@@ -57,14 +57,21 @@ local function ClassColor(unit)
     if color then return color.r, color.g, color.b end
 end
 
--- A player of the other faction gets a red name, in both looks, but only when their health bar
--- is in their class colour: then the bar no longer says friend or foe, so the name does.
--- Everyone else keeps the look's own colour.
+-- A player of the other faction gets their name coloured by threat, in both looks, but only
+-- when their health bar is in their class colour: then the bar no longer says friend or foe,
+-- so the name does. Red while they're flagged for PvP or you can attack them; otherwise the
+-- yellow the game's own nameplates give their names (the unit's selection colour, the same
+-- one the Blizzard look's health bar uses). Everyone else keeps the look's own colour.
 local THREAT_COLOR = { 1, 0.25, 0.25 } -- the same red as the other-faction label
+local SAFE_COLOR = { 1, 1, 0 }         -- the game's yellow, if the selection colour fails
 
 local function ColorName(fontString, unit, classColoredBar)
     if classColoredBar and ns.OtherFaction(unit) then
-        fontString:SetTextColor(THREAT_COLOR[1], THREAT_COLOR[2], THREAT_COLOR[3])
+        if ns.IsPvPThreat(unit) then
+            fontString:SetTextColor(THREAT_COLOR[1], THREAT_COLOR[2], THREAT_COLOR[3])
+        elseif not pcall(function() fontString:SetTextColor(UnitSelectionColor(unit, true)) end) then
+            fontString:SetTextColor(SAFE_COLOR[1], SAFE_COLOR[2], SAFE_COLOR[3])
+        end
     end
 end
 
@@ -134,6 +141,7 @@ end
 local BAR_WIDTH, BAR_HEIGHT = 124.43, 10.24
 local BAR_BG_WIDTH, BAR_BG_HEIGHT = 132.26, 19.27
 local LEVEL_WIDTH, LEVEL_HEIGHT = 22.28, 15.06
+local LEVEL_GAP = 2 -- between the bar and the level box (the recording had 7)
 local CAST_HEIGHT = 4.82
 local FRIENDLY_PLAYER_COLOR = { 0.667, 0.667, 1 } -- the game's colour for friendly players
 
@@ -168,15 +176,20 @@ if not pcall(health.SetStatusBarTexture, health, "UI-HUD-CoolDownManager-Bar") t
 end
 local barTexture = health:GetStatusBarTexture()
 if barTexture and barTexture.SetAtlas then pcall(barTexture.SetAtlas, barTexture, "UI-HUD-CoolDownManager-Bar") end
+-- The background's built-in inner shadow read too strong, too big and too deep at full size
+-- and strength, so it's drawn smaller and fainter than the recording.
+local BG_SHRINK = 4    -- px off its width and height
+local BG_ALPHA = 0.55
 local healthBg = health:CreateTexture(nil, "BACKGROUND")
-healthBg:SetSize(BAR_BG_WIDTH, BAR_BG_HEIGHT)
+healthBg:SetSize(BAR_BG_WIDTH - BG_SHRINK, BAR_BG_HEIGHT - BG_SHRINK)
 healthBg:SetPoint("CENTER")
 Art(healthBg, "UI-HUD-CoolDownManager-Bar-BG", 0, 0, 0, 0.8)
+healthBg:SetAlpha(BG_ALPHA)
 
 -- Level, in its small box to the right of the bar.
 local levelFrame = CreateFrame("Frame", nil, blizzard)
 levelFrame:SetSize(LEVEL_WIDTH, LEVEL_HEIGHT)
-levelFrame:SetPoint("LEFT", health, "RIGHT", 7, 0)
+levelFrame:SetPoint("LEFT", health, "RIGHT", LEVEL_GAP, 0)
 local levelIcon = levelFrame:CreateTexture(nil, "BACKGROUND")
 levelIcon:SetAllPoints()
 Art(levelIcon, "UI-HUD-Nameplates-LevelIndicator", 0, 0, 0, 0.8)

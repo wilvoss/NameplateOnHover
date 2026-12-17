@@ -543,14 +543,14 @@ local function InlineToggle(parent, label, get, set, radio, font)
     return toggle
 end
 
--- "Modifier Keys:" (gold, like a section title) followed by Shift, Control and Alt on one
--- line. All ticked keys must be held together.
+-- "Modifier Keys:" (gold, like a section title) followed by Shift, Ctl and Alt on one
+-- line. All ticked keys must be held together. Returns the row and how wide the keys are.
 local function AddModifierToggles()
     local db = ns.db
     local row = AddRow(28)
     local section = currentBox.frame -- its tooltip shows to the left of this
     local text = Text(row, "GameFontNormal")
-    text:SetPoint("LEFT", 0, 0)
+    text:SetPoint("LEFT", row, "TOPLEFT", 0, -14) -- centred in the first line, if the row grows
     text:SetWordWrap(false)
     text:SetText("Modifier Keys:")
     local SetTextEnabled = Greyable(text)
@@ -558,11 +558,14 @@ local function AddModifierToggles()
     -- The keys follow the label on the same line.
     local previous = text
     local toggles = {}
+    local keysWidth = text:GetStringWidth()
     for _, info in ipairs(ns.MODIFIERS) do
         local toggle = InlineToggle(row, info.label,
             function() return db.modifiers[info.key] end,
             function(on) db.modifiers[info.key] = on end)
-        toggle:SetPoint("LEFT", previous, "RIGHT", previous == text and 12 or 18, 0)
+        local gap = previous == text and 12 or 18
+        toggle:SetPoint("LEFT", previous, "RIGHT", gap, 0)
+        keysWidth = keysWidth + gap + toggle:GetWidth()
         previous = toggle
         toggles[#toggles + 1] = toggle
     end
@@ -596,6 +599,7 @@ local function AddModifierToggles()
         SetTextEnabled(PageEnabled())
         for _, toggle in ipairs(toggles) do toggle.SetToggleEnabled(PageEnabled()) end
     end
+    return row, keysWidth
 end
 
 ---------------------------------------------------------------------------
@@ -693,7 +697,27 @@ function ns.CreateOptions()
     -- part that stays put, in line with the title text.
     StartBox(true, fixed)
     currentBox.padX = indent
-    AddModifierToggles()
+    local modifierRow, keysWidth = AddModifierToggles()
+
+    -- Shows or hides the minimap button, on the same line as the keys, its right edge in line
+    -- with the boxes' contents. It stays clickable while NOH is off: the minimap button is one
+    -- way to turn NOH back on. In a window too narrow for both, it drops under the keys.
+    local minimapToggle = InlineToggle(modifierRow, "Minimap Button",
+        function() return not db.minimap.hide end,
+        function(on)
+            db.minimap.hide = not on
+            ns.RefreshMinimapButton()
+        end, false, "GameFontNormal") -- gold, like "Modifier Keys:"
+    modifierRow.OnWidth = function(width)
+        minimapToggle:ClearAllPoints()
+        if width - BOX_PAD >= keysWidth + 24 + minimapToggle:GetWidth() then
+            minimapToggle:SetPoint("RIGHT", modifierRow, "TOPRIGHT", -BOX_PAD, -14)
+            modifierRow:SetHeight(28)
+        else
+            minimapToggle:SetPoint("LEFT", modifierRow, "TOPLEFT", 0, -42)
+            modifierRow:SetHeight(56)
+        end
+    end
 
     -- Unit types first, in two columns: friendly and neutral on the left, enemies on the right.
     StartBox()
@@ -710,7 +734,7 @@ function ns.CreateOptions()
     -- "Always Revealed" (left) and "Always Ignored" (right), each in its own box.
     -- These add to the unit types above: a ticked group shows even if its type is unticked.
     StartBox()
-    AddHeader("Always Revealed", "Individual members of selected groups get a nameplate on hover.")
+    AddHeader("Always Revealed", "Individual members of selected groups always get a nameplate on hover.")
     for _, info in ipairs(ns.RELATIONSHIPS) do
         -- A group that another one already covers (Raid Subgroup, inside Group Members) is
         -- greyed out while that one is ticked.
@@ -854,8 +878,40 @@ end
 local MINIMAP_LABEL_SIZE = 8 -- "NOH" has to fit the 20 px disc
 local minimapButton
 
+-- Opening the Options window this way also brings up the game Menu, which is left behind when
+-- Options closes. So when NOH opened Options, and the Menu wasn't already open before, NOH
+-- closes the Menu after Options closes. Opening Options any other way is left alone.
+local openedByNOH, menuWasOpen, hookedSettings
+
 local function OpenSettings()
-    if ns.settingsCategory then Settings.OpenToCategory(ns.settingsCategory:GetID()) end
+    if not ns.settingsCategory then return end
+    -- Clicked again while NOH's own opening of Options still shows NOH's page: close it, which
+    -- closes the Menu too (below).
+    local shown = rawget(_G, "SettingsPanel")
+    if openedByNOH and shown and shown:IsShown() and panel and panel:IsVisible() then
+        if not pcall(HideUIPanel, shown) then shown:Hide() end
+        return
+    end
+    local gameMenu = rawget(_G, "GameMenuFrame")
+    menuWasOpen = gameMenu and gameMenu:IsShown() or false
+    Settings.OpenToCategory(ns.settingsCategory:GetID())
+    local settingsPanel = rawget(_G, "SettingsPanel")
+    if not settingsPanel then return end
+    if not hookedSettings then
+        hookedSettings = true
+        settingsPanel:HookScript("OnHide", function()
+            if not openedByNOH then return end
+            openedByNOH = false
+            -- A frame later, in case the Menu is shown again only after Options has gone.
+            C_Timer.After(0, function()
+                local menu = rawget(_G, "GameMenuFrame")
+                if not menuWasOpen and menu and menu:IsShown() and not InCombatLockdown() then
+                    HideUIPanel(menu)
+                end
+            end)
+        end)
+    end
+    openedByNOH = settingsPanel:IsShown()
 end
 
 local function HeldByAnotherAddOn()
@@ -942,7 +998,7 @@ function ns.CreateMinimapButton()
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
         GameTooltip:AddLine("Nameplate on Hover")
         GameTooltip:AddLine(ns.db.enabled and "|cff66ff66On|r" or "|cffff6666Off|r")
-        GameTooltip:AddLine("Left-click: settings", 0.8, 0.8, 0.8)
+        GameTooltip:AddLine("Left-click: open or close settings", 0.8, 0.8, 0.8)
         GameTooltip:AddLine("Right-click: turn on or off", 0.8, 0.8, 0.8)
         GameTooltip:AddLine("Drag: move round the map", 0.8, 0.8, 0.8)
         GameTooltip:Show()
@@ -973,6 +1029,7 @@ SlashCmdList.NAMEPLATEONHOVER = function(msg)
     elseif msg == "minimap" then
         ns.db.minimap.hide = not ns.db.minimap.hide
         ns.RefreshMinimapButton()
+        RefreshPage() -- the Minimap Button checkbox, if the page is open
         print("|cff66ccffNameplate on Hover:|r minimap button "
             .. (ns.db.minimap.hide and "hidden. /noh minimap brings it back." or "shown."))
     elseif msg == "toggle" or msg == "on" or msg == "off" then
@@ -982,7 +1039,7 @@ SlashCmdList.NAMEPLATEONHOVER = function(msg)
             ns.SetEnabled(msg == "on")
             print("|cff66ccffNameplate on Hover:|r " .. (msg == "on" and "|cff66ff66on|r" or "|cffff6666off|r"))
         end
-    elseif ns.settingsCategory then
-        Settings.OpenToCategory(ns.settingsCategory:GetID())
+    else
+        OpenSettings()
     end
 end

@@ -24,13 +24,13 @@ World of Warcraft\_forever_\Interface\AddOns\
 
 - `/noh` opens the settings. You can also find them under **Options → AddOns → Nameplate on Hover**.
 - **On / off**: right-click the minimap button, `/noh toggle` (or `/noh on`, `/noh off`), or a key you set under **Options → Keybindings → AddOns**.
-- **Minimap button**: left-click opens the settings, right-click turns the add-on on or off, and dragging moves it round the map. It reads "NOH" in gold, grey while the add-on is off. `/noh minimap` hides or shows it.
+- **Minimap button**: left-click opens the settings, right-click turns the add-on on or off, and dragging moves it round the map. It reads "NOH" in gold, grey while the add-on is off. The **Minimap Button** checkbox on the settings page (or `/noh minimap`) hides or shows it.
 - `/noh debug` prints what the add-on sees for the unit under your mouse.
 - `/noh reset` puts every setting back to its default and reloads the UI.
 
 ## Settings
 
-- **Modifier Keys**: Shift, Control and Alt checkboxes, all off by default. The plate only shows while every ticked key is held.
+- **Modifier Keys**: Shift, Ctl and Alt checkboxes, all off by default. The plate only shows while every ticked key is held.
 - **Reveal For**: the unit types that get the plate.
 - **Always Revealed: Friends / Guild Members / Group Members / Raid Subgroup**: people in a ticked group get the plate even if their unit type is unticked above. Friends means your friends list and Battle.net friends. Group Members means everyone in your party or raid. Raid Subgroup means only your own group of five in a raid, for healers looking after their group; it's greyed out while Group Members is ticked, since that already includes them. All are on by default.
 - **Always Ignored: Raids / Dungeons / Towns / Combat** (all off by default): no plate in a ticked place. Towns means anywhere the game counts as resting (cities and inns).

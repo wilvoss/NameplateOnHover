@@ -28,6 +28,7 @@ World of Warcraft\_forever_\Interface\AddOns\
 ## Usage
 
 - `/noh` (or `/nameplateonhover`) opens the settings panel. You can also find it under **Options → AddOns → Nameplate on Hover**.
+- **Required modifier key**: None, Shift, Control or Alt. When set, hovering only reveals a plate while that key is held.
 - **Always show current target**: keeps your target's plate visible when you are not hovering over it.
 - **Turn on Blizzard nameplates as needed**: a plate can only appear on hover if Blizzard nameplates are enabled for that unit type. With this checked, the add-on turns the matching nameplate settings on, out of combat. It never turns them off.
 

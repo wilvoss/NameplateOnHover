@@ -13,9 +13,18 @@ ns.CATEGORIES = {
     { key = "enemyNPC",       label = "Enemy NPCs",                           cvar = "nameplateShowEnemies" },
 }
 
+-- Key that must be held for hovering to reveal a plate. "NONE" means hover alone is enough.
+ns.MODIFIERS = {
+    { key = "NONE",  label = "None" },
+    { key = "SHIFT", label = "Shift", isDown = IsShiftKeyDown },
+    { key = "CTRL",  label = "Control", isDown = IsControlKeyDown },
+    { key = "ALT",   label = "Alt", isDown = IsAltKeyDown },
+}
+
 ns.DEFAULTS = {
     enabled = true,
     showTarget = true,
+    modifier = "NONE",
     manageCVars = true,
     categories = {
         self = false,
@@ -80,9 +89,18 @@ local function SetPlateShown(plate, shown)
     end
 end
 
+local function IsModifierHeld()
+    for _, info in ipairs(ns.MODIFIERS) do
+        if info.key == db.modifier then
+            return not info.isDown or info.isDown()
+        end
+    end
+    return true
+end
+
 function ns.Update()
     if not db then return end
-    local hovered = GetPlate("mouseover")
+    local hovered = IsModifierHeld() and GetPlate("mouseover")
     local target = db.showTarget and GetPlate("target")
     for plate, category in pairs(plates) do
         local hoverOnly = db.enabled and category and db.categories[category]
@@ -139,6 +157,7 @@ events:RegisterEvent("NAME_PLATE_UNIT_REMOVED")
 events:RegisterEvent("UPDATE_MOUSEOVER_UNIT")
 events:RegisterEvent("PLAYER_TARGET_CHANGED")
 events:RegisterEvent("UNIT_FACTION")
+events:RegisterEvent("MODIFIER_STATE_CHANGED")
 
 events:SetScript("OnEvent", function(_, event, arg1)
     if event == "ADDON_LOADED" then

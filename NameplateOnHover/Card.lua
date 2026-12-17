@@ -57,6 +57,17 @@ local function ClassColor(unit)
     if color then return color.r, color.g, color.b end
 end
 
+-- A player of the other faction gets a red name, in both looks, but only when their health bar
+-- is in their class colour: then the bar no longer says friend or foe, so the name does.
+-- Everyone else keeps the look's own colour.
+local THREAT_COLOR = { 1, 0.25, 0.25 } -- the same red as the other-faction label
+
+local function ColorName(fontString, unit, classColoredBar)
+    if classColoredBar and ns.OtherFaction(unit) then
+        fontString:SetTextColor(THREAT_COLOR[1], THREAT_COLOR[2], THREAT_COLOR[3])
+    end
+end
+
 ---------------------------------------------------------------------------
 -- ForeverUI's look
 ---------------------------------------------------------------------------
@@ -100,6 +111,13 @@ local function ShowForeverUI(unit)
         return false
     end
     fuiPlate:SetAlpha(1) -- not faded like a plate that isn't your target
+    -- ForeverUI's Reason gives no colour key when it paints the bar in the class colour. A
+    -- "names only" plate has no bar, so its name keeps ForeverUI's colour.
+    local fuiName = rawget(fuiPlate, "name")
+    if fuiName and type(module.Reason) == "function" and not rawget(fuiPlate, "nameOnly") then
+        local okReason, key, fallback = pcall(module.Reason, unit)
+        ColorName(fuiName, unit, okReason and key == nil and not Missing(fallback))
+    end
     fuiPlate:Show()
     return true
 end
@@ -264,6 +282,9 @@ local function ShowBlizzard(unit)
     else
         name:SetTextColor(1, 1, 1)
     end
+    -- The same test the health bar's colour uses below.
+    local classColoredBar = classR and CVarOn(isFriend and "nameplateShowFriendlyClassColor" or "nameplateShowClassColor")
+    ColorName(name, unit, classColoredBar and not nameOnly)
     health:SetShown(not nameOnly)
 
     if not nameOnly then
@@ -277,8 +298,7 @@ local function ShowBlizzard(unit)
         end
         -- The game's colours: class colour if it is set to that for this side, light blue for
         -- other friendly players, grey for a mob someone else tagged, otherwise friend/foe.
-        local useClass = classR and CVarOn(isFriend and "nameplateShowFriendlyClassColor" or "nameplateShowClassColor")
-        if useClass then
+        if classColoredBar then
             health:SetStatusBarColor(classR, classG, classB)
         elseif isPlayer and isFriend then
             health:SetStatusBarColor(unpack(FRIENDLY_PLAYER_COLOR))

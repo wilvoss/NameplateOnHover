@@ -8,7 +8,9 @@ It draws its own plate instead of revealing the game's. The game only makes name
 
 - **With ForeverUI's Nameplates module on**, the plate is drawn by ForeverUI's own nameplate code, so it looks exactly like your ForeverUI plates and follows their settings. ForeverUI's rules about which units get plates don't apply to it: you asked for it by hovering.
 - **Otherwise** it uses a Blizzard-style plate that follows the game's nameplate settings: size, class colours for friendly and enemy players, and names only for friendly players.
+- In either style, when health bars are in class colours, players of the other faction get a red name, so you can still tell them apart.
 - If ForeverUI's drawing ever fails (for example after a ForeverUI update), the Blizzard style is used instead.
+- **If ForeverUI shows tooltips at the cursor**, the tooltip for units in the world is hidden while Nameplate on Hover is on, so it doesn't cover the plate. Tooltips for unit frames, items and spells are unchanged.
 
 ## Install
 
@@ -21,16 +23,18 @@ World of Warcraft\_forever_\Interface\AddOns\
 ## Usage
 
 - `/noh` opens the settings. You can also find them under **Options → AddOns → Nameplate on Hover**.
-- **On / off**: the checkbox at the top of the settings, `/noh toggle` (or `/noh on`, `/noh off`), or a key you set under **Options → Keybindings → AddOns**.
+- **On / off**: right-click the minimap button, `/noh toggle` (or `/noh on`, `/noh off`), or a key you set under **Options → Keybindings → AddOns**.
+- **Minimap button**: left-click opens the settings, right-click turns the add-on on or off, and dragging moves it round the map. It reads "NOH" in gold, grey while the add-on is off. `/noh minimap` hides or shows it.
 - `/noh debug` prints what the add-on sees for the unit under your mouse.
+- `/noh reset` puts every setting back to its default and reloads the UI.
 
 ## Settings
 
-- **Require these modifier keys**: Shift, Control and Alt checkboxes, all off by default. The plate only shows while every ticked key is held.
-- **Always Reveal For: Friends / Party members / Guild members / Raid members** (all off by default): people in a ticked group get the plate even if their unit type is unticked below. Friends means your friends list and Battle.net friends.
-- **Always Ignore In: Raids / Dungeons / Towns / Combat** (all off by default): no plate in a ticked place. Towns means anywhere the game counts as resting (cities and inns).
-- **When both apply: Places win / People win** (Places win by default): decides what happens when someone ticked under Always Reveal For is hovered in a place ticked under Always Ignore In. Places win: no plate. People win: they still get the plate there. It's greyed out until both columns have a tick.
-- **Show the Nameplate on Hover For**: the unit types that get the plate.
+- **Modifier Keys**: Shift, Control and Alt checkboxes, all off by default. The plate only shows while every ticked key is held.
+- **Reveal For**: the unit types that get the plate.
+- **Always Revealed: Friends / Guild Members / Group Members / Raid Subgroup**: people in a ticked group get the plate even if their unit type is unticked above. Friends means your friends list and Battle.net friends. Group Members means everyone in your party or raid. Raid Subgroup means only your own group of five in a raid, for healers looking after their group; it's greyed out while Group Members is ticked, since that already includes them. All are on by default.
+- **Always Ignored: Raids / Dungeons / Towns / Combat** (all off by default): no plate in a ticked place. Towns means anywhere the game counts as resting (cities and inns).
+- **Override Behavior: People Win / Places Win** (People Win by default): decides what happens when someone ticked under Always Revealed is hovered in a place ticked under Always Ignored. People Win: they still get the plate there. Places Win: no plate. It's greyed out until both boxes have a tick.
   - Friendly Players
   - Friendly Pets & Minions
   - Friendly NPCs
@@ -41,7 +45,7 @@ World of Warcraft\_forever_\Interface\AddOns\
 
 ## Group line
 
-A line under the plate names the groups the unit is in, such as `Friend, Guild` (from Friend, Party, Guild, Raid; only the ones that apply). Players from the other faction get their faction's name (`Alliance` or `Horde`) in red, whether or not you can attack them. It has no brackets and its own colour, so it isn't mistaken for a pet's owner or an NPC title.
+A line under the plate names the groups the unit is in, such as `Friend, Guild` (from Friend, Guild, Group, Subgroup; only the ones that apply, and Subgroup only in a raid, where it replaces Group for your own five). Players from the other faction get their faction's name (`Alliance` or `Horde`) in red, whether or not you can attack them. It has no brackets and its own colour, so it isn't mistaken for a pet's owner or an NPC title.
 
 ## Notes
 

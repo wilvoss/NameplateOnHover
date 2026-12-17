@@ -17,13 +17,19 @@ ns.CATEGORIES = {
     { key = "enemyNPC",       label = "Enemy NPCs" },
 }
 
--- Friends and family. These add to the unit types above: a party member shows even with
+-- Friends and family. These add to the unit types above: a group member shows even with
 -- Friendly Players off. Each test is defined below, once the safe readers exist.
+-- The keys are older than the labels: "party" is Group Members (your party, or your whole
+-- raid) and "raid" is Raid Subgroup (your own group of five within a raid). coveredBy: greyed
+-- out while that one is ticked, since it already includes these people.
 ns.RELATIONSHIPS = {
     { key = "friends", label = "Friends", short = "Friend", tooltip = "Your friends list and Battle.net friends." },
-    { key = "party",   label = "Party members", short = "Party" },
-    { key = "guild",   label = "Guild members", short = "Guild" },
-    { key = "raid",    label = "Raid members", short = "Raid" },
+    { key = "guild",   label = "Guild Members", short = "Guild" },
+    { key = "party",   label = "Group Members", short = "Group",
+      tooltip = "Everyone in your party or raid." },
+    { key = "raid",    label = "Raid Subgroup", short = "Subgroup", coveredBy = "party",
+      tooltip = "Only your own group of five in a raid. Unavailable while Group Members is "
+          .. "ticked, since that already includes them." },
 }
 
 -- Modifier keys that can be required for hovering to show the plate.
@@ -59,14 +65,20 @@ ns.DEFAULTS = {
         enemyPet = true,
         enemyNPC = true,
     },
-    -- When a person in "Always Reveal For" is hovered in an "Always Ignore In" place:
-    -- false = places win (no plate), true = people win (plate shows).
-    peopleWin = false,
+    -- When a person in "Always Revealed" is hovered in an "Always Ignored" place:
+    -- false = Places Win (no plate), true = People Win (plate shows).
+    peopleWin = true,
     relationships = {
-        party = false,
-        raid = false,
-        guild = false,
-        friends = false,
+        party = true,
+        raid = true, -- Raid Subgroup: greyed out while Group Members (party) is on
+        guild = true,
+        friends = true,
+    },
+    -- The minimap button: where it sits round the map's edge (degrees, 0 = east, counter-
+    -- clockwise) and whether /noh minimap has hidden it.
+    minimap = {
+        angle = 225,
+        hide = false,
     },
 }
 
@@ -126,7 +138,6 @@ local function SafeClassify(unit)
     local ok, category = pcall(ClassifyUnit, unit)
     return ok and category or false
 end
-
 -- Every ticked modifier key is held (true when none are ticked).
 local function IsModifierHeld()
     for _, info in ipairs(ns.MODIFIERS) do
@@ -222,12 +233,21 @@ local function IsGameFriend(unit)
     return false
 end
 
+-- UnitInRaid gives the unit's raid slot, or nil when it isn't in your raid.
+local function InMyRaid(unit)
+    local ok, index = pcall(UnitInRaid, unit)
+    return ok and type(index) == "number" and not IsSecret(index)
+end
+
 local RELATIONSHIP_TESTS = {
-    party = function(unit) return Bool(UnitInParty, unit) == true end,
-    -- UnitInRaid gives the unit's raid slot, or nil when it isn't in your raid.
+    -- Group Members: in your party, or anywhere in your raid.
+    party = function(unit) return Bool(UnitInParty, unit) == true or InMyRaid(unit) end,
+    -- Raid Subgroup: the party1-4 units are always your own group of five, in a raid too.
     raid = function(unit)
-        local ok, index = pcall(UnitInRaid, unit)
-        return ok and type(index) == "number" and not IsSecret(index)
+        for i = 1, 4 do
+            if Bool(UnitIsUnit, unit, "party" .. i) == true then return true end
+        end
+        return false
     end,
     guild = function(unit) return Bool(UnitIsInMyGuild, unit) == true end,
     friends = IsGameFriend,
@@ -257,14 +277,25 @@ local function OtherFaction(unit)
     if not (okTheirs and okMine) or IsSecret(theirs) or IsSecret(theirsName) or IsSecret(mine) then return nil end
     if (theirs == "Alliance" or theirs == "Horde") and theirs ~= mine then return theirsName or theirs end
 end
+ns.OtherFaction = OtherFaction -- the plate reddens their names
 
 -- The groups this unit is in, as a short list for under the plate ("Friend, Guild"), or nil.
--- Every group that applies is named, ticked under Always Reveal For or not. A player from the
--- other faction gets their faction's name, in red.
+-- Every group that applies is named, ticked under Always Revealed or not. A player from the
+-- other faction gets their faction's name, in red. "Subgroup" only means something in a raid,
+-- and there it replaces "Group" for your own five.
 function ns.GroupLabels(unit)
+    local inRaid = Bool(IsInRaid) == true
+    local applies = {}
+    for _, info in ipairs(ns.RELATIONSHIPS) do
+        applies[info.key] = RELATIONSHIP_TESTS[info.key](unit)
+            and (not info.coveredBy or inRaid)
+    end
+    for _, info in ipairs(ns.RELATIONSHIPS) do
+        if info.coveredBy and applies[info.key] then applies[info.coveredBy] = false end
+    end
     local names = {}
     for _, info in ipairs(ns.RELATIONSHIPS) do
-        if RELATIONSHIP_TESTS[info.key](unit) then names[#names + 1] = info.short end
+        if applies[info.key] then names[#names + 1] = info.short end
     end
     local faction = OtherFaction(unit)
     if faction then names[#names + 1] = "|cffff4040" .. faction .. "|r" end
@@ -291,7 +322,7 @@ local function ShouldShow()
         or not MouseOverWorld() or HoveringShownTarget() then
         return false
     end
-    -- In an "Always Ignore In" place: nothing shows, unless people are set to win there.
+    -- In an "Always Ignored" place: nothing shows, unless people are set to win there.
     if not IsActive() then
         return db.peopleWin and PersonEnabled("mouseover")
     end
@@ -316,6 +347,7 @@ function ns.SetEnabled(on)
     db.enabled = on and true or false
     ns.Refresh()
     if ns.RefreshOptions then ns.RefreshOptions() end
+    if ns.RefreshMinimapButton then ns.RefreshMinimapButton() end
 end
 
 function NameplateOnHover_Toggle()
@@ -338,6 +370,46 @@ function ns.Debug()
         "mouse is over: " .. ns.DescribeMouseFocus(),
     }
     for _, line in ipairs(lines) do print(PREFIX .. line) end
+end
+
+---------------------------------------------------------------------------
+-- ForeverUI's tooltip at the cursor
+---------------------------------------------------------------------------
+
+-- ForeverUI can put the game's tooltip at the cursor ("Where they show: At the cursor"). For a
+-- unit in the world that lands on top of NOH's plate, so while NOH is on, that tooltip is
+-- hidden. Unit frames, items, spells and the rest keep theirs, and so does the game's corner.
+local function ForeverUITooltipAtCursor()
+    local fui = rawget(_G, "ForeverUI")
+    if type(fui) ~= "table" then return false end
+    local isRunning = fui.ModuleRunning or fui.IsModuleEnabled
+    if type(isRunning) ~= "function" then return false end
+    local okRun, running = pcall(isRunning, "Tooltips")
+    if not okRun or not running then return false end
+    local modules = type(fui.db) == "table" and fui.db.modules
+    local settings = type(modules) == "table" and modules.Tooltips
+    return type(settings) == "table" and settings.anchor == "cursor"
+end
+ns.ForeverUITooltipAtCursor = ForeverUITooltipAtCursor -- the settings page explains it
+
+-- The tooltip is for the unit under the mouse in the 3D world: the game anchors those to
+-- UIParent, and ForeverUI keeps that owner when it moves them to the cursor.
+local function IsWorldUnitTooltip(tooltip)
+    local okOwner, owner = pcall(tooltip.GetOwner, tooltip)
+    if not okOwner or owner ~= UIParent then return false end
+    local okUnit, _, unit = pcall(tooltip.GetUnit, tooltip)
+    if not okUnit or (not IsSecret(unit) and unit == nil) then return false end
+    return MouseOverWorld()
+end
+
+local function HookTooltip()
+    -- HookScript rather than writing onto GameTooltip, to keep it free of taint. Every time
+    -- the game (or ForeverUI) shows it again, it is hidden again.
+    GameTooltip:HookScript("OnShow", function(tooltip)
+        if db and db.enabled and ForeverUITooltipAtCursor() and IsWorldUnitTooltip(tooltip) then
+            tooltip:Hide()
+        end
+    end)
 end
 
 ---------------------------------------------------------------------------
@@ -396,6 +468,8 @@ events:SetScript("OnEvent", function(_, event, arg1)
             db = LoadSettings()
             ns.db = db
             ns.CreateOptions()
+            ns.CreateMinimapButton()
+            HookTooltip()
         end)
         if ok then
             print(PREFIX .. "|cff66ff66Loaded v" .. ns.VERSION .. "|r (" .. (db.enabled and "on" or "off")

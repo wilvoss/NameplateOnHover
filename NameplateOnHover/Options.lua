@@ -6,10 +6,16 @@
 local WIDTH = 560          -- widest the boxes' contents get
 local MIN_WIDTH = 260      -- narrowest
 local TWO_COLUMNS_MIN = 480 -- below this, columns stack into one
-local GAP = 6
+-- Spacing is kept tight so the whole page fits the Options window without scrolling.
+local GAP = 2               -- between rows
 local BOX_PAD = 12
-local BOX_GAP = 14
+local PLAIN_PAD = 4         -- above and below the rows of a box with no border
+local BOX_GAP = 10
+local BOX_BG_INSET = 3      -- the box background stops this far inside the border's outer edge
+local PAGE_LEFT = 12         -- left edge of the title, the boxes and the modifier row
 local COLUMN_GAP = 20
+local STACKED_GAP = 18      -- between columns stacked one under the other
+local LINE_HEIGHT = 1.2     -- all wrapping text: lines this many times the font's size apart
 
 local panel, content, scroll
 local fixed            -- the top of the page, which doesn't scroll
@@ -29,8 +35,8 @@ local function RefreshPage()
     -- Fit the page to the space it has: as wide as WIDTH allows, and narrow enough that the
     -- two-column parts drop to one column instead of being squeezed.
     local available = scroll:GetWidth()
-    if not available or available <= 0 then available = WIDTH + BOX_PAD * 2 + 8 end
-    local width = math.max(MIN_WIDTH, math.min(WIDTH, available - 8 - BOX_PAD * 2))
+    if not available or available <= 0 then available = PAGE_LEFT + WIDTH + BOX_PAD * 2 + 4 end
+    local width = math.max(MIN_WIDTH, math.min(WIDTH, available - PAGE_LEFT - 4 - BOX_PAD * 2))
     local twoColumns = width >= TWO_COLUMNS_MIN
 
     -- Stacks rows down a frame from the given offsets at the given width; returns the height.
@@ -59,10 +65,10 @@ local function RefreshPage()
                     first.frame:ClearAllPoints()
                     first.frame:SetPoint("TOPLEFT", row, "TOPLEFT", 0, 0)
                     second.frame:ClearAllPoints()
-                    second.frame:SetPoint("TOPLEFT", row, "TOPLEFT", 0, -(firstHeight + GAP * 3))
+                    second.frame:SetPoint("TOPLEFT", row, "TOPLEFT", 0, -(firstHeight + STACKED_GAP))
                     first.frame:SetWidth(rowWidth)
                     second.frame:SetWidth(rowWidth)
-                    row:SetHeight(firstHeight + GAP * 3 + secondHeight)
+                    row:SetHeight(firstHeight + STACKED_GAP + secondHeight)
                 end
             end
             if row:IsShown() then
@@ -76,24 +82,49 @@ local function RefreshPage()
 
     -- The fixed top: title and description, then its boxes. The scrolling area: the rest.
     local boxWidth = width + BOX_PAD * 2
-    header.description:SetWidth(boxWidth - 8)
-    header.version:ClearAllPoints()
-    header.version:SetPoint("TOPRIGHT", fixed, "TOPLEFT", boxWidth, -12)
-    local yFixed = -(8 + header.title:GetStringHeight() + 8 + header.description:GetStringHeight() + 4)
+    header.description:SetWidth(boxWidth - header.indent - 8)
+    header.note:SetWidth(boxWidth - header.indent - 8)
+    local yFixed = -(8 + header.on:GetHeight() + 8 + header.description:GetStringHeight() + 4)
+    if header.note:IsShown() then yFixed = yFixed - 4 - header.note:GetStringHeight() end
     local yScroll = -4
-    for _, box in ipairs(boxes) do
-        local inFixed = box.container == fixed
-        local y = inFixed and yFixed or yScroll
+    -- Places a box at the given spot and width; returns its height.
+    local function PlaceBox(box, x, y, frameWidth)
         box.frame:ClearAllPoints()
-        box.frame:SetPoint("TOPLEFT", box.container, "TOPLEFT", 4, y)
-        box.frame:SetWidth(boxWidth)
-        local height = Stack(box.rows, box.frame, BOX_PAD, -BOX_PAD, width) + BOX_PAD * 2
+        box.frame:SetPoint("TOPLEFT", box.container, "TOPLEFT", x, y)
+        box.frame:SetWidth(frameWidth)
+        local padY = box.plain and PLAIN_PAD or BOX_PAD
+        local padX = box.padX or (box.plain and 0 or BOX_PAD)
+        local height = Stack(box.rows, box.frame, padX, -padY, frameWidth - padX * 2)
+            + padY * 2
         box.frame:SetHeight(height)
-        y = y - height - BOX_GAP
-        if inFixed then yFixed = y else yScroll = y end
+        return height
+    end
+    for _, box in ipairs(boxes) do
+        -- The right box of a pair is placed along with its left.
+        if not box.pairedWith then
+            local inFixed = box.container == fixed
+            local y = (inFixed and yFixed or yScroll) + (box.tuck or 0)
+            local height
+            if box.partner and twoColumns then
+                -- Side by side, both as tall as the taller.
+                local half = (boxWidth - BOX_GAP) / 2
+                height = math.max(PlaceBox(box, PAGE_LEFT, y, half),
+                    PlaceBox(box.partner, PAGE_LEFT + half + BOX_GAP, y, half))
+                box.frame:SetHeight(height)
+                box.partner.frame:SetHeight(height)
+            elseif box.partner then
+                -- One under the other.
+                y = y - PlaceBox(box, PAGE_LEFT, y, boxWidth) - BOX_GAP
+                height = PlaceBox(box.partner, PAGE_LEFT, y, boxWidth)
+            else
+                height = PlaceBox(box, PAGE_LEFT, y, boxWidth)
+            end
+            y = y - height - BOX_GAP
+            if inFixed then yFixed = y else yScroll = y end
+        end
     end
     fixed:SetHeight(-yFixed - BOX_GAP + 4)
-    content:SetSize(boxWidth + 8, -yScroll + 4)
+    content:SetSize(PAGE_LEFT + boxWidth + 4, -yScroll + 4)
 end
 ns.RefreshOptions = RefreshPage
 
@@ -157,9 +188,11 @@ end
 local function StyleBox(frame)
     if frame.styled then return end
     frame.styled = true
-    -- The opaque background, under whatever border is copied on top.
+    -- The opaque background, under whatever border is copied on top. Inset so it stays inside
+    -- the border: the border art has empty space around its outer edge.
     local bg = frame:CreateTexture(nil, "BACKGROUND", nil, -8)
-    bg:SetAllPoints()
+    bg:SetPoint("TOPLEFT", BOX_BG_INSET, -BOX_BG_INSET)
+    bg:SetPoint("BOTTOMRIGHT", -BOX_BG_INSET, BOX_BG_INSET)
     bg:SetColorTexture(0.06, 0.06, 0.07, 1)
     local ok, copied = pcall(CopyBorder, frame)
     if not ok or not copied then
@@ -173,7 +206,8 @@ end
 
 local currentBox
 
--- plain: same spacing as a box, but no background or border.
+-- plain: same spacing as a box, but no background or border, and no padding at the sides.
+-- Afterwards, padX on the box sets its side padding and tuck moves it up by that much.
 -- container: where the box goes, the scrolling area unless given (the fixed top).
 local function StartBox(plain, container)
     container = container or content
@@ -181,6 +215,15 @@ local function StartBox(plain, container)
     frame:SetWidth(WIDTH + BOX_PAD * 2)
     currentBox = { frame = frame, rows = {}, plain = plain, container = container }
     boxes[#boxes + 1] = currentBox
+end
+
+-- Like StartBox, but this box sits to the right of the one before it: side by side when there
+-- is room, one under the other when there isn't (RefreshPage decides).
+local function StartPartnerBox()
+    local left = currentBox
+    StartBox()
+    left.partner = currentBox
+    currentBox.pairedWith = left
 end
 
 -- While set, new rows go into this column instead of straight into the box.
@@ -209,11 +252,134 @@ local function AddColumns()
     return function(i) currentColumn = i and row.columns[i] or nil end
 end
 
+-- Everything under the description is greyed out and unclickable while the add-on is off.
+local function PageEnabled()
+    return ns.db.enabled
+end
+
+-- Returns a function that greys the text out (false) or gives it back its own colour (true).
+local function Greyable(fs)
+    local r, g, b = fs:GetTextColor()
+    return function(enabled)
+        if enabled then fs:SetTextColor(r, g, b) else fs:SetTextColor(0.5, 0.5, 0.5) end
+    end
+end
+
+-- NOH's own tooltip: a plain frame with the game tooltip's border and background, a white title
+-- and blue body text. It's built by hand rather than from the game's tooltip, because that one
+-- lays out its own lines and size and so ignored the width and the gap under the title. It
+-- stays put to the left of the section its control belongs to, with its top level with the
+-- control's top. Every tooltip has the same width.
+local BODY_FONT = "GameTooltipText" -- the body text's font object
+local BODY_GAP = 4                  -- between the title and the body (the game's 2, plus 2)
+local TOOLTIP_PAD = 10              -- inside the border, as in the game's tooltip
+local TOOLTIP_GAP = 4               -- between the tooltip and the section
+local BLUE = { 0, 0x77 / 255, 1 }   -- #0077FF
+local BLUE_CODE = "|cff0077ff"
+local MODIFIER_TITLE = "Modifier Keys"
+local MODIFIER_HELP = "Hold the selected keys to see nameplates on hover. With none selected, "
+    .. "hovering is enough."
+local ownTooltip
+local standardWidth
+
+-- The width the game's own tooltip gives the Modifier Keys text, plus 4 px, then 20% wider.
+-- Measured once, with a hidden game tooltip.
+local function StandardWidth()
+    if standardWidth then return standardWidth end
+    local measure = CreateFrame("GameTooltip", nil, UIParent, "GameTooltipTemplate")
+    measure:SetOwner(UIParent, "ANCHOR_NONE")
+    measure:SetText(MODIFIER_TITLE)
+    measure:AddLine(MODIFIER_HELP, 1, 1, 1, true)
+    measure:Show()
+    local width = measure:GetWidth()
+    measure:Hide()
+    standardWidth = (((width and width > 50) and width or 260) + 4) * 1.2
+    return standardWidth
+end
+
+-- The border and background, copied from the game's tooltip so it looks the same (including
+-- any restyling by another add-on) but with a fully opaque background; the classic tooltip
+-- look if that can't be copied.
+local function StyleTooltip(frame)
+    local nine = rawget(GameTooltip, "NineSlice")
+    local layoutType = nine and rawget(nine, "layoutType")
+    if layoutType and NineSliceUtil and NineSliceUtil.ApplyLayoutByName then
+        local ours = CreateFrame("Frame", nil, frame, "NineSlicePanelTemplate")
+        ours:SetAllPoints()
+        ours:SetFrameLevel(frame:GetFrameLevel())
+        if pcall(NineSliceUtil.ApplyLayoutByName, ours, layoutType) then
+            local center = rawget(nine, "Center")
+            if center and ours.SetCenterColor then
+                local r, g, b = center:GetVertexColor()
+                ours:SetCenterColor(r, g, b, 1) -- fully opaque
+            end
+            return
+        end
+        ours:Hide()
+    end
+    local edge = CreateFrame("Frame", nil, frame, "BackdropTemplate")
+    edge:SetAllPoints()
+    edge:SetFrameLevel(frame:GetFrameLevel())
+    edge:SetBackdrop({
+        bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+        edgeSize = 16,
+        insets = { left = 4, right = 4, top = 4, bottom = 4 },
+    })
+    edge:SetBackdropColor(0.09, 0.09, 0.19, 1) -- fully opaque
+end
+
+local function ShowTooltip(owner, section, title, text)
+    if not ownTooltip then
+        ownTooltip = CreateFrame("Frame", nil, UIParent)
+        ownTooltip:SetFrameStrata("TOOLTIP")
+        ownTooltip:SetClampedToScreen(true)
+        StyleTooltip(ownTooltip)
+        -- The text sits on its own layer above the border and background.
+        local textLayer = CreateFrame("Frame", nil, ownTooltip)
+        textLayer:SetAllPoints()
+        textLayer:SetFrameLevel(ownTooltip:GetFrameLevel() + 5)
+        local head = textLayer:CreateFontString(nil, "OVERLAY", "GameTooltipHeaderText")
+        head:SetPoint("TOPLEFT", TOOLTIP_PAD, -TOOLTIP_PAD)
+        head:SetJustifyH("LEFT")
+        head:SetTextColor(1, 1, 1)
+        local body = textLayer:CreateFontString(nil, "OVERLAY", BODY_FONT)
+        body:SetPoint("TOPLEFT", head, "BOTTOMLEFT", 0, -BODY_GAP)
+        body:SetJustifyH("LEFT")
+        body:SetWordWrap(true)
+        body:SetTextColor(BLUE[1], BLUE[2], BLUE[3])
+        local _, size = body:GetFont()
+        body:SetSpacing((size or 12) * (LINE_HEIGHT - 1))
+        ownTooltip.head, ownTooltip.body = head, body
+    end
+    local head, body = ownTooltip.head, ownTooltip.body
+    local width = StandardWidth()
+    head:SetWidth(width - TOOLTIP_PAD * 2)
+    body:SetWidth(width - TOOLTIP_PAD * 2)
+    head:SetText(title)
+    body:SetText(text)
+    ownTooltip:SetSize(width, TOOLTIP_PAD + head:GetStringHeight() + BODY_GAP
+        + body:GetStringHeight() + TOOLTIP_PAD)
+
+    ownTooltip:ClearAllPoints()
+    -- How far the control's top is below the section's, in the tooltip's own scale.
+    local drop = (owner:GetTop() - section:GetTop()) * owner:GetEffectiveScale()
+        / ownTooltip:GetEffectiveScale()
+    ownTooltip:SetPoint("TOPRIGHT", section, "TOPLEFT", -TOOLTIP_GAP, drop)
+    ownTooltip:Show()
+end
+
+local function HideTooltip()
+    if ownTooltip then ownTooltip:Hide() end
+end
+
 local function Text(parent, font, r, g, b)
     local fs = parent:CreateFontString(nil, "ARTWORK", font)
     fs:SetJustifyH("LEFT")
     fs:SetJustifyV("TOP")
     fs:SetWordWrap(true)
+    local _, size = fs:GetFont()
+    fs:SetSpacing((size or 12) * (LINE_HEIGHT - 1))
     if r then fs:SetTextColor(r, g, b) end
     return fs
 end
@@ -223,8 +389,11 @@ end
 ---------------------------------------------------------------------------
 
 -- A checkbox with its label, and an optional line of smaller text under it.
-local function AddCheckbox(label, note, get, set, font, tooltip)
+-- available: optional function; while it returns false the checkbox is greyed out and
+-- unclickable, but still shows its own tick.
+local function AddCheckbox(label, note, get, set, font, tooltip, available)
     local row = AddRow(28)
+    local section = currentBox.frame -- its tooltip shows to the left of this
     local box = CreateFrame("CheckButton", nil, row, "UICheckButtonTemplate")
     box:SetSize(26, 26)
     box:SetPoint("TOPLEFT")
@@ -253,10 +422,15 @@ local function AddCheckbox(label, note, get, set, font, tooltip)
         RefreshPage()
     end)
 
+    local SetTextEnabled = Greyable(text)
     refreshers[#refreshers + 1] = function()
+        local enabled = PageEnabled() and (not available or available())
         box:SetChecked(get())
+        box:SetEnabled(enabled)
+        SetTextEnabled(enabled)
         ShowNote()
     end
+    box:SetMotionScriptsWhileDisabled(true) -- the tooltip still shows while greyed out
     ShowNote()
     -- Only the checkbox and the label's text count as the toggle, not the empty space after it.
     local emptyRight = 0
@@ -269,23 +443,16 @@ local function AddCheckbox(label, note, get, set, font, tooltip)
     end
 
     -- The checkbox and its label act as one toggle: clicking the label clicks the box, hovering
-    -- either lights the box, and the optional tooltip shows just above for both.
+    -- either lights the box, and the optional tooltip shows for both.
     local function Enter()
-        box:LockHighlight()
-        if tooltip then
-            GameTooltip:SetOwner(row, "ANCHOR_NONE")
-            GameTooltip:ClearAllPoints()
-            -- Its left edge in line with the label's first letter.
-            GameTooltip:SetPoint("BOTTOMLEFT", row, "TOPLEFT", text:GetLeft() - row:GetLeft(), 2)
-            GameTooltip:SetText(tooltip, 1, 1, 1, 1, true)
-            GameTooltip:Show()
-        end
+        if box:IsEnabled() then box:LockHighlight() end
+        if tooltip then ShowTooltip(row, section, label, tooltip) end
     end
     -- Moving between the label and the checkbox stays inside the toggle: no flicker.
     local function Leave()
         if row:IsMouseOver(0, 0, 0, -emptyRight) then return end
         box:UnlockHighlight()
-        if tooltip then GameTooltip:Hide() end
+        if tooltip then HideTooltip() end
     end
     row:EnableMouse(true)
     row:SetScript("OnEnter", Enter)
@@ -300,17 +467,36 @@ local function AddCheckbox(label, note, get, set, font, tooltip)
     return row
 end
 
-local function AddHeader(label)
-    local row = AddRow(30)
+local function AddHeader(label, description)
+    local row = AddRow(24)
     local text = Text(row, "GameFontNormal")
+    -- 1 point bigger than the game's normal font.
+    local fontFile, fontSize, fontFlags = text:GetFont()
+    if fontFile and fontSize then text:SetFont(fontFile, fontSize + 1, fontFlags) end
     text:SetPoint("BOTTOMLEFT", 0, 4)
     text:SetText(label)
+    local SetTextEnabled = Greyable(text)
+    refreshers[#refreshers + 1] = function() SetTextEnabled(PageEnabled()) end
+
+    -- A short description under the title: smaller, and soft grey, not bright white.
+    if description then
+        local noteRow = AddRow(14)
+        local note = Text(noteRow, "GameFontHighlightSmall", 0.7, 0.7, 0.7)
+        note:SetPoint("TOPLEFT", 0, 0)
+        note:SetText(description)
+        noteRow.OnWidth = function(width)
+            note:SetWidth(width)
+            noteRow:SetHeight(note:GetStringHeight() + 8) -- 8 px of space below it
+        end
+        local SetNoteEnabled = Greyable(note)
+        refreshers[#refreshers + 1] = function() SetNoteEnabled(PageEnabled()) end
+    end
     return row
 end
 
 -- A small checkbox and label that sit in a line with others; clicking either toggles it.
--- radio: a round button (one of a set) instead of a checkbox.
-local function InlineToggle(parent, label, get, set, radio)
+-- radio: a round button (one of a set) instead of a checkbox. font: the label's, if not the usual.
+local function InlineToggle(parent, label, get, set, radio, font)
     local toggle = CreateFrame("Frame", nil, parent)
     local box = CreateFrame("CheckButton", nil, toggle,
         radio and "UIRadioButtonTemplate" or "UICheckButtonTemplate")
@@ -319,7 +505,7 @@ local function InlineToggle(parent, label, get, set, radio)
     box:SetPoint("LEFT", radio and 5 or 0, 0)
     if box.Text then box.Text:SetText("") end
     if box.text then box.text:SetText("") end
-    local text = Text(toggle, "GameFontHighlight")
+    local text = Text(toggle, font or "GameFontHighlight")
     text:SetPoint("LEFT", box, "RIGHT", radio and 7 or 2, 0)
     text:SetText(label)
     toggle:SetSize(28 + text:GetStringWidth() + 2, 26)
@@ -352,27 +538,63 @@ local function InlineToggle(parent, label, get, set, radio)
     end
 
     refreshers[#refreshers + 1] = function() box:SetChecked(get()) end
+    toggle.box = box
+    toggle.text = text
     return toggle
 end
 
--- "Require these modifier keys:" followed by Shift, Control and Alt on one line. All ticked
--- keys must be held together.
+-- "Modifier Keys:" (gold, like a section title) followed by Shift, Control and Alt on one
+-- line. All ticked keys must be held together.
 local function AddModifierToggles()
     local db = ns.db
     local row = AddRow(28)
-    local text = Text(row, "GameFontHighlight")
-    text:SetPoint("LEFT", 4, 0)
+    local section = currentBox.frame -- its tooltip shows to the left of this
+    local text = Text(row, "GameFontNormal")
+    text:SetPoint("LEFT", 0, 0)
     text:SetWordWrap(false)
-    text:SetText("Require these modifier keys:")
+    text:SetText("Modifier Keys:")
+    local SetTextEnabled = Greyable(text)
 
     -- The keys follow the label on the same line.
     local previous = text
+    local toggles = {}
     for _, info in ipairs(ns.MODIFIERS) do
         local toggle = InlineToggle(row, info.label,
             function() return db.modifiers[info.key] end,
             function(on) db.modifiers[info.key] = on end)
         toggle:SetPoint("LEFT", previous, "RIGHT", previous == text and 12 or 18, 0)
         previous = toggle
+        toggles[#toggles + 1] = toggle
+    end
+
+    -- Explains the keys. Shows on hovering any part of the control (the label, any key or the
+    -- space between), even while it's greyed out. The hover area sits under the keys, so they
+    -- still take their own clicks.
+    local group = CreateFrame("Frame", nil, row)
+    group:SetFrameLevel(row:GetFrameLevel())
+    group:SetPoint("TOPLEFT", row, "TOPLEFT", 0, 0)
+    group:SetPoint("BOTTOMRIGHT", previous, "BOTTOMRIGHT", 0, -1) -- the keys are 2 px shorter
+    local function ShowHelp()
+        ShowTooltip(group, section, MODIFIER_TITLE, MODIFIER_HELP)
+    end
+    local function HideHelp()
+        if group:IsMouseOver() then return end
+        HideTooltip()
+    end
+    group:EnableMouse(true)
+    group:SetScript("OnEnter", ShowHelp)
+    group:SetScript("OnLeave", HideHelp)
+    for _, toggle in ipairs(toggles) do
+        toggle.box:SetMotionScriptsWhileDisabled(true)
+        for _, part in ipairs({ toggle, toggle.box }) do
+            part:HookScript("OnEnter", ShowHelp)
+            part:HookScript("OnLeave", HideHelp)
+        end
+    end
+
+    refreshers[#refreshers + 1] = function()
+        SetTextEnabled(PageEnabled())
+        for _, toggle in ipairs(toggles) do toggle.SetToggleEnabled(PageEnabled()) end
     end
 end
 
@@ -388,8 +610,8 @@ function ns.CreateOptions()
     panel.OnDefault = function() end
     panel.OnRefresh = function() RefreshPage() end
 
-    -- The top stays put (title, description, On and the modifier keys); the boxes under it
-    -- scroll.
+    -- The top stays put (the On checkbox with the title, the description and the modifier
+    -- keys); the boxes under it scroll, above the version at the bottom.
     fixed = CreateFrame("Frame", nil, panel)
     fixed:SetPoint("TOPLEFT", 4, -8)
     fixed:SetPoint("TOPRIGHT", -30, -8)
@@ -397,46 +619,111 @@ function ns.CreateOptions()
 
     scroll = CreateFrame("ScrollFrame", nil, panel, "UIPanelScrollFrameTemplate")
     scroll:SetPoint("TOPLEFT", fixed, "BOTTOMLEFT", 0, -4)
-    scroll:SetPoint("BOTTOMRIGHT", -30, 8)
+    scroll:SetPoint("BOTTOMRIGHT", -30, 24)
+    -- The page fits without scrolling, so the scroll bar is made invisible and unclickable. It
+    -- isn't hidden or removed: the scroll frame is otherwise left exactly as the template makes
+    -- it, because changing it lost the boxes. The mouse wheel still scrolls if a small window
+    -- ever cuts them off.
+    local scrollBar = rawget(scroll, "ScrollBar")
+    if scrollBar then
+        scrollBar:SetAlpha(0)
+        scrollBar:EnableMouse(false)
+        for _, child in ipairs({ scrollBar:GetChildren() }) do
+            child:EnableMouse(false)
+        end
+    end
     content = CreateFrame("Frame", nil, scroll)
     content:SetSize(WIDTH + 24, 400)
     scroll:SetScrollChild(content)
 
-    local title = fixed:CreateFontString(nil, "ARTWORK", "GameFontHighlightHuge")
-    title:SetPoint("TOPLEFT", 12, -8)
-    title:SetText("Nameplate on Hover (NOH)")
+    -- The on/off switch is a checkbox with the title as its label, so it can't be missed:
+    -- clicking either toggles it. It depends on nothing else: no other add-on, no game setting.
+    local on = InlineToggle(fixed, "Nameplate on Hover (NOH)",
+        function() return db.enabled end,
+        function(enabled) ns.SetEnabled(enabled) end,
+        false, "GameFontHighlightHuge")
+    on:SetPoint("TOPLEFT", PAGE_LEFT, -8)
+    local title = on.text
     -- 2 points smaller than the game's "huge" font.
     local fontFile, fontSize, fontFlags = title:GetFont()
     if fontFile and fontSize then title:SetFont(fontFile, fontSize - 2, fontFlags) end
+    -- A bigger checkbox than usual, to the left of the title, with the bottom of the box drawn
+    -- in it level with the title's baseline. The art leaves empty space under the box, so the
+    -- checkbox reaches below the title; ON_DROP is how far, judged in game (17 was about 8 px
+    -- too low; 1 was about 16 px too high).
+    local ON_SIZE = 36
+    local ON_DROP = 9
+    local ON_GAP = 6 -- between the checkbox and the title
+    -- Hidden for now: the title, description and modifier row then sit flush with the boxes,
+    -- and the title no longer toggles anything. /noh on and /noh off still work.
+    local SHOW_ON = false
+    local indent = SHOW_ON and ON_SIZE + ON_GAP or 0
+    title:ClearAllPoints()
+    title:SetPoint("TOPLEFT", on, "TOPLEFT", indent, 0)
+    on.box:SetSize(ON_SIZE, ON_SIZE)
+    on.box:ClearAllPoints()
+    on.box:SetPoint("BOTTOMLEFT", title, "BOTTOMLEFT", -(ON_SIZE + ON_GAP), -ON_DROP)
+    if not SHOW_ON then
+        on.box:Hide()
+        on:EnableMouse(false)
+    end
+    -- The toggle is as tall as the title; the checkbox hangs out of it and is clickable itself.
+    on:SetSize(indent + title:GetStringWidth(), title:GetStringHeight())
 
-    local version = fixed:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+    -- Bottom left, in line with the title.
+    local version = panel:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+    version:SetPoint("BOTTOMLEFT", 16, 8)
     version:SetText("v" .. ns.VERSION)
 
     local description = Text(fixed, "GameFontHighlight", 0.8, 0.8, 0.8)
-    description:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -8)
-    description:SetSpacing(2)
+    description:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -8) -- in line with the title text
     description:SetText("Hover over a unit to reveal its nameplate right next to your cursor "
         .. "(ForeverUI compatible).")
-    header = { title = title, description = description, version = version }
 
-    -- First group: the switches that govern everything else, laid out like a box but without
-    -- its background and border, in the part that stays put.
+    -- ForeverUI's tooltips at the cursor: Core.lua hides them for units in the world, so say so,
+    -- smaller and in the tooltips' blue, under the description.
+    local note = Text(fixed, "GameFontHighlightSmall", BLUE[1], BLUE[2], BLUE[3])
+    note:SetPoint("TOPLEFT", description, "BOTTOMLEFT", 0, -4)
+    note:SetText("ForeverUI is currently set to show tooltips at the cursor, so its tooltips for "
+        .. "units in the world are hidden while NOH is on.")
+    refreshers[#refreshers + 1] = function() note:SetShown(ns.ForeverUITooltipAtCursor()) end
+    header = { description = description, note = note, on = on, indent = indent }
+
+    -- The modifier keys, laid out like a box but without its background and border, in the
+    -- part that stays put, in line with the title text.
     StartBox(true, fixed)
-
-    -- The on/off switch. It depends on nothing else: no other add-on, no game setting.
-    AddCheckbox("On", nil,
-        function() return db.enabled end,
-        function(on) ns.SetEnabled(on) end,
-        "GameFontNormalLarge")
-
+    currentBox.padX = indent
     AddModifierToggles()
 
-    -- "Always show for" (left) and "Always ignore in" (right) share a box, side by side.
+    -- Unit types first, in two columns: friendly and neutral on the left, enemies on the right.
     StartBox()
-    local Column = AddColumns()
+    AddHeader("Reveal For", "Select which units get a nameplate on hover.")
+    local TypeColumn = AddColumns()
+    for _, info in ipairs(ns.CATEGORIES) do
+        TypeColumn(info.key:find("^enemy") and 2 or 1)
+        AddCheckbox(info.label, nil,
+            function() return db.categories[info.key] end,
+            function(on) db.categories[info.key] = on end)
+    end
+    TypeColumn(nil)
 
-    Column(2)
-    AddHeader("Always Ignore In")
+    -- "Always Revealed" (left) and "Always Ignored" (right), each in its own box.
+    -- These add to the unit types above: a ticked group shows even if its type is unticked.
+    StartBox()
+    AddHeader("Always Revealed", "Individual members of selected groups get a nameplate on hover.")
+    for _, info in ipairs(ns.RELATIONSHIPS) do
+        -- A group that another one already covers (Raid Subgroup, inside Group Members) is
+        -- greyed out while that one is ticked.
+        local available = info.coveredBy
+            and function() return not db.relationships[info.coveredBy] end
+        AddCheckbox(info.label, nil,
+            function() return db.relationships[info.key] end,
+            function(on) db.relationships[info.key] = on end,
+            nil, info.tooltip, available)
+    end
+
+    StartPartnerBox()
+    AddHeader("Always Ignored", "Units in selected places never show nameplates on hover.")
     AddCheckbox("Raids", nil,
         function() return db.disableInRaid end,
         function(on) db.disableInRaid = on end)
@@ -450,40 +737,63 @@ function ns.CreateOptions()
         function() return db.disableInCombat end,
         function(on) db.disableInCombat = on end)
 
-    -- These add to the unit types below: a ticked group shows even if its type is unticked.
-    Column(1)
-    AddHeader("Always Reveal For")
-    for _, info in ipairs(ns.RELATIONSHIPS) do
-        AddCheckbox(info.label, nil,
-            function() return db.relationships[info.key] end,
-            function(on) db.relationships[info.key] = on end,
-            nil, info.tooltip)
-    end
-    Column(nil)
-
-    -- Which section wins when both apply (a ticked person, hovered in a ticked place), centred
-    -- under the two columns.
+    -- Which box wins when both apply (a ticked person, hovered in a ticked place): just under
+    -- the two boxes, outside any border, indented in line with their contents.
+    StartBox(true)
+    currentBox.padX = BOX_PAD
+    currentBox.tuck = BOX_GAP - 4 -- 4 px below the boxes instead of the usual gap
     local priority = AddRow(28)
+    local section = currentBox.frame -- its tooltip shows to the left of this
     local priorityGroup = CreateFrame("Frame", nil, priority)
-    priorityGroup:SetPoint("CENTER")
+    priorityGroup:SetPoint("LEFT")
     local priorityLabel = Text(priorityGroup, "GameFontNormal")
     priorityLabel:SetPoint("LEFT", 0, 0)
     priorityLabel:SetWordWrap(false)
-    priorityLabel:SetText("When both apply:")
-    local placesWin = InlineToggle(priorityGroup, "Places win",
-        function() return not db.peopleWin end,
-        function() db.peopleWin = false end, true)
-    placesWin:SetPoint("LEFT", priorityLabel, "RIGHT", 10, 0)
-    local peopleWin = InlineToggle(priorityGroup, "People win",
+    priorityLabel:SetText("Override Behavior:")
+    local peopleWin = InlineToggle(priorityGroup, "People Win",
         function() return db.peopleWin end,
         function() db.peopleWin = true end, true)
-    peopleWin:SetPoint("LEFT", placesWin, "RIGHT", 14, 0)
+    peopleWin:SetPoint("LEFT", priorityLabel, "RIGHT", 10, 0)
+    local placesWin = InlineToggle(priorityGroup, "Places Win",
+        function() return not db.peopleWin end,
+        function() db.peopleWin = false end, true)
+    placesWin:SetPoint("LEFT", peopleWin, "RIGHT", 14, 0)
+    -- Explains the choice. Shows on hovering any part of it (the label, either button or the
+    -- space between), even while it's greyed out.
+    -- The option names are in the game's gold, and what follows each is blue.
+    -- Both colours are set outright: |r alone left the rest of the line gold.
+    local function Option(name, text)
+        return NORMAL_FONT_COLOR_CODE .. name .. "|r" .. BLUE_CODE .. " " .. text .. "|r"
+    end
+    local function ShowPriorityHelp()
+        ShowTooltip(priorityGroup, section, "Override Behavior",
+            "Sometimes a ticked person is in a ticked place, like a guild member "
+            .. "in a dungeon. Choose which one decides.\n\n"
+            .. Option("People Win:", "they still get the plate.") .. "\n"
+            .. Option("Places Win:", "they get no plate there."))
+    end
+    -- Moving between the parts stays inside the feature: no flicker.
+    local function HidePriorityHelp()
+        if priorityGroup:IsMouseOver() then return end
+        HideTooltip()
+    end
+    priorityGroup:EnableMouse(true)
+    priorityGroup:SetScript("OnEnter", ShowPriorityHelp)
+    priorityGroup:SetScript("OnLeave", HidePriorityHelp)
+    for _, toggle in ipairs({ peopleWin, placesWin }) do
+        toggle.box:SetMotionScriptsWhileDisabled(true) -- hover still counts while greyed out
+        for _, part in ipairs({ toggle, toggle.box }) do
+            part:HookScript("OnEnter", ShowPriorityHelp)
+            part:HookScript("OnLeave", HidePriorityHelp)
+        end
+    end
     priority.OnWidth = function()
-        priorityGroup:SetSize(priorityLabel:GetStringWidth() + 10 + placesWin:GetWidth() + 14
-            + peopleWin:GetWidth(), 28)
+        priorityGroup:SetSize(priorityLabel:GetStringWidth() + 10 + peopleWin:GetWidth() + 14
+            + placesWin:GetWidth(), 28)
     end
 
-    -- Only matters when both sections have something ticked; greyed out otherwise.
+    -- Only matters when both sections have something ticked (and the add-on is on); greyed out
+    -- otherwise.
     local function AnyTicked(tbl, keys)
         for _, key in ipairs(keys) do
             if tbl[key] then return true end
@@ -493,28 +803,16 @@ function ns.CreateOptions()
     local personKeys = {}
     for _, info in ipairs(ns.RELATIONSHIPS) do personKeys[#personKeys + 1] = info.key end
     refreshers[#refreshers + 1] = function()
-        local both = AnyTicked(db.relationships, personKeys)
+        local both = PageEnabled() and AnyTicked(db.relationships, personKeys)
             and AnyTicked(db, { "disableInRaid", "disableInDungeon", "disableInTown", "disableInCombat" })
         if both then
-            priorityLabel:SetTextColor(0, 0x77 / 255, 1) -- #0077FF
+            priorityLabel:SetTextColor(NORMAL_FONT_COLOR.r, NORMAL_FONT_COLOR.g, NORMAL_FONT_COLOR.b)
         else
             priorityLabel:SetTextColor(0.5, 0.5, 0.5)
         end
         placesWin.SetToggleEnabled(both)
         peopleWin.SetToggleEnabled(both)
     end
-
-    -- Unit types in two columns: friendly and neutral on the left, enemies on the right.
-    StartBox()
-    AddHeader("Show the Nameplate on Hover For")
-    local TypeColumn = AddColumns()
-    for _, info in ipairs(ns.CATEGORIES) do
-        TypeColumn(info.key:find("^enemy") and 2 or 1)
-        AddCheckbox(info.label, nil,
-            function() return db.categories[info.key] end,
-            function(on) db.categories[info.key] = on end)
-    end
-    TypeColumn(nil)
 
     -- Styled on first open, when the Options window (and its category list) exists.
     panel:SetScript("OnShow", function()
@@ -525,10 +823,134 @@ function ns.CreateOptions()
     end)
     -- Re-fit when the Options window changes size.
     scroll:SetScript("OnSizeChanged", function() RefreshPage() end)
+    -- ForeverUI's tooltip setting can change while this page is open (its own window sits
+    -- beside the Options window), so check it a few times a second while the page shows, and
+    -- add or remove the note when it changes. OnUpdate only runs while the page is visible.
+    local tooltipAtCursor, sinceCheck = nil, 0
+    panel:SetScript("OnUpdate", function(_, elapsed)
+        sinceCheck = sinceCheck + elapsed
+        if sinceCheck < 0.25 then return end
+        sinceCheck = 0
+        local now = ns.ForeverUITooltipAtCursor()
+        if now ~= tooltipAtCursor then
+            tooltipAtCursor = now
+            RefreshPage()
+        end
+    end)
 
     local category = Settings.RegisterCanvasLayoutCategory(panel, "Nameplate on Hover")
     Settings.RegisterAddOnCategory(category)
     ns.settingsCategory = category
+end
+
+---------------------------------------------------------------------------
+-- Minimap button
+---------------------------------------------------------------------------
+
+-- A standard round minimap button: left-click opens the settings, right-click turns NOH on or
+-- off, and dragging moves it round the map's edge. It is a child of the Minimap, so add-ons
+-- that gather minimap buttons (ForeverUI's button bar) pick it up; while one holds it, NOH
+-- leaves its position alone. /noh minimap shows or hides it.
+local MINIMAP_LABEL_SIZE = 8 -- "NOH" has to fit the 20 px disc
+local minimapButton
+
+local function OpenSettings()
+    if ns.settingsCategory then Settings.OpenToCategory(ns.settingsCategory:GetID()) end
+end
+
+local function HeldByAnotherAddOn()
+    return rawget(minimapButton, "fuiInBar") and true or false
+end
+
+-- Round the edge of the map at the saved angle; on a square map, out to the square's edge.
+local function PlaceMinimapButton()
+    if HeldByAnotherAddOn() then return end
+    local angle = math.rad(ns.db.minimap.angle or 225)
+    local x, y = math.cos(angle), math.sin(angle)
+    local shape = GetMinimapShape and GetMinimapShape() or "ROUND"
+    if shape == "SQUARE" then
+        local stretch = 1 / math.max(math.abs(x), math.abs(y))
+        x, y = x * stretch, y * stretch
+    end
+    local radius = Minimap:GetWidth() / 2 + 5
+    minimapButton:ClearAllPoints()
+    minimapButton:SetPoint("CENTER", Minimap, "CENTER", x * radius, y * radius)
+end
+
+-- Shown unless hidden with /noh minimap; "NOH" in gold while on, grey while off.
+function ns.RefreshMinimapButton()
+    if not minimapButton then return end
+    minimapButton:SetShown(not ns.db.minimap.hide)
+    if ns.db.enabled then
+        minimapButton.label:SetTextColor(1, 0.82, 0)
+    else
+        minimapButton.label:SetTextColor(0.5, 0.5, 0.5)
+    end
+end
+
+function ns.CreateMinimapButton()
+    if minimapButton or not Minimap then return end
+    local button = CreateFrame("Button", "NameplateOnHoverMinimapButton", Minimap)
+    minimapButton = button
+    button:SetSize(31, 31)
+    button:SetFrameStrata("MEDIUM")
+    button:SetFrameLevel(8)
+    button:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    button:RegisterForDrag("LeftButton")
+    button:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
+
+    -- The usual minimap button art, with "NOH" in gold for its icon: a dark disc, the letters,
+    -- and the gold ring over them. On ForeverUI's square bar the disc becomes the square.
+    local background = button:CreateTexture(nil, "BACKGROUND")
+    background:SetSize(20, 20)
+    background:SetTexture("Interface\\Minimap\\UI-Minimap-Background")
+    background:SetPoint("TOPLEFT", 7, -5)
+    local label = button:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    local fontFile = label:GetFont()
+    if fontFile then label:SetFont(fontFile, MINIMAP_LABEL_SIZE, "OUTLINE") end
+    label:SetPoint("CENTER", background, "CENTER", 0, 0)
+    label:SetText("NOH")
+    button.label = label
+    local ring = button:CreateTexture(nil, "OVERLAY")
+    ring:SetSize(53, 53)
+    ring:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
+    ring:SetPoint("TOPLEFT")
+
+    button:SetScript("OnClick", function(_, mouseButton)
+        if mouseButton == "RightButton" then
+            NameplateOnHover_Toggle()
+        else
+            OpenSettings()
+        end
+    end)
+
+    -- Dragging: follow the cursor's direction from the map's centre.
+    button:SetScript("OnDragStart", function(self)
+        if HeldByAnotherAddOn() then return end
+        GameTooltip:Hide()
+        self:SetScript("OnUpdate", function()
+            local mapX, mapY = Minimap:GetCenter()
+            local scale = Minimap:GetEffectiveScale()
+            local cursorX, cursorY = GetCursorPosition()
+            ns.db.minimap.angle = math.deg(math.atan2(cursorY / scale - mapY, cursorX / scale - mapX))
+            PlaceMinimapButton()
+        end)
+    end)
+    button:SetScript("OnDragStop", function(self) self:SetScript("OnUpdate", nil) end)
+
+    button:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+        GameTooltip:AddLine("Nameplate on Hover")
+        GameTooltip:AddLine(ns.db.enabled and "|cff66ff66On|r" or "|cffff6666Off|r")
+        GameTooltip:AddLine("Left-click: settings", 0.8, 0.8, 0.8)
+        GameTooltip:AddLine("Right-click: turn on or off", 0.8, 0.8, 0.8)
+        GameTooltip:AddLine("Drag: move round the map", 0.8, 0.8, 0.8)
+        GameTooltip:Show()
+    end)
+    button:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+    PlaceMinimapButton()
+    ns.RefreshMinimapButton()
 end
 
 SLASH_NAMEPLATEONHOVER1 = "/noh"
@@ -537,12 +959,22 @@ SlashCmdList.NAMEPLATEONHOVER = function(msg)
     msg = msg and msg:lower():match("^%s*(%S*)") or ""
     if msg == "debug" then
         ns.Debug()
+    elseif msg == "reset" then
+        -- Back to the defaults a first-time user gets: the saved settings are dropped, and the
+        -- reload writes nothing back, so the next load starts fresh.
+        NameplateOnHoverDB = nil
+        ReloadUI()
     elseif msg == "dumpplate" then
         -- Say so if it fails, rather than failing silently.
         local ok, err = pcall(ns.DumpPlate)
         if not ok then
             print("|cff66ccffNameplate on Hover:|r |cffff6666dumpplate failed:|r " .. tostring(err))
         end
+    elseif msg == "minimap" then
+        ns.db.minimap.hide = not ns.db.minimap.hide
+        ns.RefreshMinimapButton()
+        print("|cff66ccffNameplate on Hover:|r minimap button "
+            .. (ns.db.minimap.hide and "hidden. /noh minimap brings it back." or "shown."))
     elseif msg == "toggle" or msg == "on" or msg == "off" then
         if msg == "toggle" then
             NameplateOnHover_Toggle()

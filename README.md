@@ -49,6 +49,7 @@ A line under the plate names the groups the unit is in, such as `Friend, Guild` 
 
 ## Notes
 
+- **No second plate.** A unit that already has a nameplate on screen (the game's or ForeverUI's) doesn't get one on hover. This follows whatever decides those plates: the game's nameplate options, and ForeverUI's rules such as Only show my target. A plate that's nearly invisible (behind a wall) or only a name doesn't count, so those units still get the hover plate.
 - The plate shows for units in the 3D world, not when your mouse is on a unit frame or raid frame.
 - On Forever some unit details are hidden from add-ons. The plate still fills its health bar; the percentage or cast bar may be blank when the game won't share them.
 - The `## Interface` value in the `.toc` is `16001` (Forever 1.60.1). Update it when the game version changes.

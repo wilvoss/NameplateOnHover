@@ -318,24 +318,45 @@ function ns.GroupLabels(unit)
     return #names > 0 and table.concat(names, ", ") or nil
 end
 
--- Your target already has its nameplate on screen (ForeverUI's or Blizzard's), so hovering it
--- needs no second one.
+-- How visible a plate must be to count as shown. Faded ones still count (ForeverUI fades
+-- non-targets to 60% and units out of range to 35%); one nearly invisible behind a wall doesn't.
+local SHOWN_ALPHA = 0.25
+
 local function IsVisibleFrame(frame)
     if not frame or (frame.IsForbidden and frame:IsForbidden()) then return false end
     local ok, visible, alpha = pcall(function() return frame:IsVisible(), frame:GetEffectiveAlpha() end)
-    return ok and visible and not IsSecret(alpha) and alpha > 0.05
+    return ok and visible and not IsSecret(alpha) and alpha >= SHOWN_ALPHA
 end
 
-local function HoveringShownTarget()
-    if Bool(UnitIsUnit, "mouseover", "target") ~= true then return false end
-    local ok, plate = pcall(C_NamePlate.GetNamePlateForUnit, "target")
+-- The game is set to draw friendly players as just their name. A name isn't a nameplate.
+local function GameNameOnly(unit)
+    local ok, value = pcall(GetCVar, "nameplateShowOnlyNameForFriendlyPlayerUnits")
+    return ok and value == "1" and Bool(UnitIsPlayer, unit) == true
+        and Bool(UnitIsFriend, "player", unit) == true
+end
+
+-- The unit already has a nameplate on screen, ForeverUI's or the game's, so NOH's would be a
+-- second one. This looks at the plates themselves rather than at anyone's settings, so it
+-- follows the game's nameplate options and ForeverUI's rules (Only show my target, its name
+-- lists, its plate limit) without having to know them.
+local function HasShownPlate(unit)
+    local ok, plate = pcall(C_NamePlate.GetNamePlateForUnit, unit)
     if not ok or not plate then return false end
-    return IsVisibleFrame(rawget(plate, "foreverPlate")) or IsVisibleFrame(rawget(plate, "UnitFrame"))
+    -- Friendly plates in dungeons and raids are locked away from add-ons, so they can't be
+    -- looked at. The game only makes one to show it, so count it as shown.
+    if plate.IsForbidden and plate:IsForbidden() then return true end
+    local fuiPlate = rawget(plate, "foreverPlate")
+    if IsVisibleFrame(fuiPlate) then
+        return not rawget(fuiPlate, "nameOnly")
+    end
+    local frame = rawget(plate, "UnitFrame")
+    if frame and frame.IsForbidden and frame:IsForbidden() then return true end
+    return IsVisibleFrame(frame) and not GameNameOnly(unit)
 end
 
 local function ShouldShow()
     if not db.enabled or not IsModifierHeld() or Bool(UnitExists, "mouseover") ~= true
-        or not MouseOverWorld() or HoveringShownTarget() then
+        or not MouseOverWorld() or HasShownPlate("mouseover") then
         return false
     end
     -- In an "Always Ignored" place: nothing shows, unless people are set to win there.
@@ -381,9 +402,10 @@ function ns.Debug()
         ("unit under the mouse: %s (%s), type: %s, in the world: %s"):format(
             tostring(Bool(UnitExists, "mouseover")), okName and not IsSecret(name) and tostring(name) or "?",
             tostring(SafeClassify("mouseover")), tostring(MouseOverWorld())),
-        ("plate showing: %s, look: %s, hovering shown target: %s"):format(
-            tostring(ns.Card.IsShown()), tostring(ns.Card.style), tostring(HoveringShownTarget())),
+        ("plate showing: %s, look: %s, unit already has a plate: %s"):format(
+            tostring(ns.Card.IsShown()), tostring(ns.Card.style), tostring(HasShownPlate("mouseover"))),
         "mouse is over: " .. ns.DescribeMouseFocus(),
+        "ForeverUI tooltip: " .. ns.DescribeTooltip(),
     }
     for _, line in ipairs(lines) do print(PREFIX .. line) end
 end
@@ -408,24 +430,49 @@ local function ForeverUITooltipAtCursor()
 end
 ns.ForeverUITooltipAtCursor = ForeverUITooltipAtCursor -- the settings page explains it
 
--- The tooltip is for the unit under the mouse in the 3D world: the game anchors those to
--- UIParent, and ForeverUI keeps that owner when it moves them to the cursor.
-local function IsWorldUnitTooltip(tooltip)
+-- Whether the tooltip is one to hide, and why (for /noh debug). It is for the unit under the
+-- mouse in the 3D world: the game anchors those to UIParent, and ForeverUI keeps that owner
+-- when it moves them to the cursor. The tooltip may not know its unit yet when it first
+-- shows, so a unit under the mouse is enough.
+local function TooltipVerdict(tooltip)
+    if not (db and db.enabled) then return false, "left alone: NOH is off" end
+    if not ForeverUITooltipAtCursor() then return false, "left alone: ForeverUI's tooltips aren't at the cursor" end
     local okOwner, owner = pcall(tooltip.GetOwner, tooltip)
-    if not okOwner or owner ~= UIParent then return false end
+    if not okOwner or owner ~= UIParent then return false, "left alone: not a tooltip for the world" end
     local okUnit, _, unit = pcall(tooltip.GetUnit, tooltip)
-    if not okUnit or (not IsSecret(unit) and unit == nil) then return false end
-    return MouseOverWorld()
+    local hasUnit = okUnit and (IsSecret(unit) or unit ~= nil)
+    if not hasUnit and Bool(UnitExists, "mouseover") ~= true then return false, "left alone: not for a unit" end
+    if not MouseOverWorld() then return false, "left alone: the mouse isn't over the world" end
+    return true, "hidden"
+end
+
+-- What NOH last decided about a world tooltip that was showing, for /noh debug.
+local lastVerdict, lastVerdictTime
+
+-- Hides ForeverUI's tooltip if it is one to hide. Called whenever it shows, whenever it is
+-- filled with a unit, and from the polling loop: the game can refill a tooltip that is already
+-- open (moving straight to another unit, or back onto one while its tooltip fades), and then
+-- it never "shows", so no single moment catches every case.
+local function CheckTooltip(tooltip)
+    if tooltip ~= GameTooltip or not tooltip:IsShown() then return end
+    local hide, reason = TooltipVerdict(tooltip)
+    lastVerdict, lastVerdictTime = reason, GetTime()
+    if hide then tooltip:Hide() end
+end
+
+-- /noh debug: what NOH last decided about ForeverUI's tooltip, and how long ago.
+function ns.DescribeTooltip()
+    if not lastVerdict then return "nothing checked yet" end
+    return ("%s (%.1f s ago)"):format(lastVerdict, GetTime() - lastVerdictTime)
 end
 
 local function HookTooltip()
-    -- HookScript rather than writing onto GameTooltip, to keep it free of taint. Every time
-    -- the game (or ForeverUI) shows it again, it is hidden again.
-    GameTooltip:HookScript("OnShow", function(tooltip)
-        if db and db.enabled and ForeverUITooltipAtCursor() and IsWorldUnitTooltip(tooltip) then
-            tooltip:Hide()
-        end
-    end)
+    -- Hooks rather than writing onto GameTooltip, to keep it free of taint.
+    GameTooltip:HookScript("OnShow", CheckTooltip)
+    local unitType = Enum and Enum.TooltipDataType and Enum.TooltipDataType.Unit
+    if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and unitType then
+        pcall(TooltipDataProcessor.AddTooltipPostCall, unitType, CheckTooltip)
+    end
 end
 
 ---------------------------------------------------------------------------
@@ -505,6 +552,7 @@ events:SetScript("OnUpdate", function(_, elapsed)
     if elapsedSinceUpdate >= UPDATE_INTERVAL then
         elapsedSinceUpdate = 0
         ns.Refresh()
+        CheckTooltip(GameTooltip)
     end
 end)
 

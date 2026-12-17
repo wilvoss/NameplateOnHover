@@ -8,7 +8,7 @@ It draws its own plate instead of revealing the game's. The game only makes name
 
 - **With ForeverUI's Nameplates module on**, the plate is drawn by ForeverUI's own nameplate code, so it looks exactly like your ForeverUI plates and follows their settings. ForeverUI's rules about which units get plates don't apply to it: you asked for it by hovering.
 - **Otherwise** it uses a Blizzard-style plate that follows the game's nameplate settings: size, class colours for friendly and enemy players, and names only for friendly players.
-- In either style, when health bars are in class colours, players of the other faction get a red name, so you can still tell them apart.
+- In either style, when health bars are in class colours, players of the other faction get their name coloured by threat, red when they're PvP and yellow otherwise, so you can still tell them apart.
 - If ForeverUI's drawing ever fails (for example after a ForeverUI update), the Blizzard style is used instead.
 - **If ForeverUI shows tooltips at the cursor**, the tooltip for units in the world is hidden while Nameplate on Hover is on, so it doesn't cover the plate. Tooltips for unit frames, items and spells are unchanged.
 

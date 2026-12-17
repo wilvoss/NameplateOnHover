@@ -1,140 +1,348 @@
 local ADDON_NAME, ns = ...
 
--- Unit categories, mirroring the standard WoW nameplate/unit divisions.
--- "cvar" is the Blizzard nameplate CVar that must be on for plates of that type to exist at all.
+-- What this add-on does: hover over a unit and a small nameplate for it (name, level, health,
+-- cast) appears next to your cursor. It draws its own plate rather than revealing the game's,
+-- because the game only makes nameplates for up to 40 units within about 60 yards and add-ons
+-- can't choose which, so in busy places the unit you hover often has none. It doesn't depend
+-- on any other add-on or on the game's nameplate settings.
+
+-- Unit categories, mirroring the standard WoW unit divisions.
 ns.CATEGORIES = {
-    { key = "self",           label = "Yourself (Personal Resource Display)", cvar = "nameplateShowSelf" },
-    { key = "friendlyPlayer", label = "Friendly Players",                     cvar = "nameplateShowFriends" },
-    { key = "friendlyPet",    label = "Friendly Pets & Minions",              cvar = "nameplateShowFriendlyMinions" },
-    { key = "friendlyNPC",    label = "Friendly NPCs",                        cvar = "nameplateShowFriendlyNPCs" },
-    { key = "neutralNPC",     label = "Neutral NPCs",                         cvar = "nameplateShowEnemies" },
-    { key = "enemyPlayer",    label = "Enemy Players",                        cvar = "nameplateShowEnemies" },
-    { key = "enemyPet",       label = "Enemy Pets & Minions",                 cvar = "nameplateShowEnemyMinions" },
-    { key = "enemyNPC",       label = "Enemy NPCs",                           cvar = "nameplateShowEnemies" },
+    { key = "friendlyPlayer", label = "Friendly Players" },
+    { key = "friendlyPet",    label = "Friendly Pets & Minions" },
+    { key = "friendlyNPC",    label = "Friendly NPCs" },
+    { key = "neutralNPC",     label = "Neutral NPCs" },
+    { key = "enemyPlayer",    label = "Enemy Players" },
+    { key = "enemyPet",       label = "Enemy Pets & Minions" },
+    { key = "enemyNPC",       label = "Enemy NPCs" },
 }
 
--- Key that must be held for hovering to reveal a plate. "NONE" means hover alone is enough.
+-- Friends and family. These add to the unit types above: a party member shows even with
+-- Friendly Players off. Each test is defined below, once the safe readers exist.
+ns.RELATIONSHIPS = {
+    { key = "friends", label = "Friends", short = "Friend", tooltip = "Your friends list and Battle.net friends." },
+    { key = "party",   label = "Party members", short = "Party" },
+    { key = "guild",   label = "Guild members", short = "Guild" },
+    { key = "raid",    label = "Raid members", short = "Raid" },
+}
+
+-- Modifier keys that can be required for hovering to show the plate.
 ns.MODIFIERS = {
-    { key = "NONE",  label = "None" },
     { key = "SHIFT", label = "Shift", isDown = IsShiftKeyDown },
     { key = "CTRL",  label = "Control", isDown = IsControlKeyDown },
     { key = "ALT",   label = "Alt", isDown = IsAltKeyDown },
 }
 
+-- Bumped when the meaning of saved settings changes, so old values are replaced.
+local DB_VERSION = 4
+
 ns.DEFAULTS = {
+    version = DB_VERSION,
     enabled = true,
-    showTarget = true,
-    modifier = "NONE",
-    manageCVars = true,
+    -- Keys that must all be held for hovering to show the plate. None ticked: hover alone.
+    modifiers = {
+        SHIFT = false,
+        CTRL = false,
+        ALT = false,
+    },
+    -- Always in effect unless switched off for one of these.
+    disableInRaid = false,
+    disableInDungeon = false,
+    disableInTown = false,
+    disableInCombat = false,
     categories = {
-        self = false,
         friendlyPlayer = true,
         friendlyPet = true,
         friendlyNPC = true,
-        neutralNPC = false,
-        enemyPlayer = false,
-        enemyPet = false,
-        enemyNPC = false,
+        neutralNPC = true,
+        enemyPlayer = true,
+        enemyPet = true,
+        enemyNPC = true,
+    },
+    -- When a person in "Always Reveal For" is hovered in an "Always Ignore In" place:
+    -- false = places win (no plate), true = people win (plate shows).
+    peopleWin = false,
+    relationships = {
+        party = false,
+        raid = false,
+        guild = false,
+        friends = false,
     },
 }
 
-local UPDATE_INTERVAL = 0.1
+-- From the .toc, so the version lives in one place.
+local getMetadata = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
+ns.VERSION = (getMetadata and getMetadata(ADDON_NAME, "Version")) or "?"
 
-local plates = {} -- [nameplate] = category key (false if it could not be classified)
+local UPDATE_INTERVAL = 0.05
+local PREFIX = "|cff66ccffNameplate on Hover:|r "
+
 local db
 
-local function IsSecret(value)
-    return issecretvalue ~= nil and issecretvalue(value)
+---------------------------------------------------------------------------
+-- Reading unit info safely
+---------------------------------------------------------------------------
+
+-- Forever can return "secret" values that throw when tested. Ask first, then test.
+function ns.IsSecret(value)
+    if not issecretvalue then return false end
+    local ok, secret = pcall(issecretvalue, value)
+    return not ok or secret == true
 end
+local IsSecret = ns.IsSecret
+
+local function Bool(fn, ...)
+    if not fn then return nil end
+    local ok, value = pcall(fn, ...)
+    if not ok or IsSecret(value) then return nil end
+    return value and true or false
+end
+ns.Bool = Bool
 
 local function ClassifyUnit(unit)
-    if UnitIsUnit(unit, "player") then
+    if Bool(UnitExists, unit) ~= true then return false end
+    if Bool(UnitIsUnit, unit, "player") then
         return "self"
     end
-    local isPlayer = UnitIsPlayer(unit)
-    local isPet = not isPlayer and UnitPlayerControlled(unit)
-    if UnitIsFriend("player", unit) then
+    local isPlayer = Bool(UnitIsPlayer, unit)
+    if isPlayer == nil then return false end
+    local isPet = not isPlayer and Bool(UnitPlayerControlled, unit)
+    local isFriend = Bool(UnitIsFriend, "player", unit)
+    if isFriend == nil then return false end
+    if isFriend then
         return isPlayer and "friendlyPlayer" or isPet and "friendlyPet" or "friendlyNPC"
     end
-    if isPlayer then
-        return "enemyPlayer"
-    end
-    if isPet then
-        return "enemyPet"
-    end
-    local reaction = UnitReaction(unit, "player")
-    if not IsSecret(reaction) and reaction == 4 then
+    if isPlayer then return "enemyPlayer" end
+    if isPet then return "enemyPet" end
+    local ok, reaction = pcall(UnitReaction, unit, "player")
+    if ok and not IsSecret(reaction) and reaction == 4 then
         return "neutralNPC"
     end
     return "enemyNPC"
 end
 
--- Unit queries can return restricted ("secret") values in some contexts; if classification
--- fails for any reason the plate is simply left alone.
+-- false when the game won't say (e.g. some units in a group).
 local function SafeClassify(unit)
     local ok, category = pcall(ClassifyUnit, unit)
     return ok and category or false
 end
 
-local function GetPlate(unit)
-    if UnitExists(unit) then
-        return C_NamePlate.GetNamePlateForUnit(unit)
-    end
-end
-
-local function SetPlateShown(plate, shown)
-    local frame = plate.UnitFrame
-    if frame and not (frame.IsForbidden and frame:IsForbidden()) then
-        frame:SetAlpha(shown and 1 or 0)
-    end
-end
-
+-- Every ticked modifier key is held (true when none are ticked).
 local function IsModifierHeld()
     for _, info in ipairs(ns.MODIFIERS) do
-        if info.key == db.modifier then
-            return not info.isDown or info.isDown()
+        if db.modifiers[info.key] and not info.isDown() then
+            return false
         end
     end
     return true
 end
 
-function ns.Update()
+-- Whether the add-on applies right now, given where the player is and what they are doing.
+local function IsActive()
+    if not db or not db.enabled then return false end
+    if db.disableInCombat and (InCombatLockdown() or Bool(UnitAffectingCombat, "player")) then
+        return false
+    end
+    if db.disableInRaid or db.disableInDungeon then
+        local _, instanceType = IsInInstance()
+        if db.disableInRaid and instanceType == "raid" then return false end
+        if db.disableInDungeon and instanceType == "party" then return false end
+    end
+    -- A town is anywhere the game counts as resting: a city or an inn.
+    if db.disableInTown and IsResting() then return false end
+    return true
+end
+
+-- The mouse is on a unit in the 3D world (or on a nameplate there), not on a unit frame,
+-- raid frame or other piece of the interface, which already shows that unit.
+local function MouseOverWorld()
+    local focus
+    if GetMouseFoci then
+        local foci = GetMouseFoci()
+        focus = foci and foci[1]
+    elseif GetMouseFocus then
+        focus = GetMouseFocus()
+    end
+    if not focus or focus == WorldFrame then return true end
+    for _ = 1, 20 do
+        if focus.IsForbidden and focus:IsForbidden() then return true end -- protected nameplates
+        if focus == WorldFrame then return true end
+        if focus == UIParent then return false end
+        local ok, parent = pcall(focus.GetParent, focus)
+        if not ok or not parent then return false end
+        focus = parent
+    end
+    return false
+end
+
+-- For /noh debug: the frame under the mouse and its parents, e.g. "WorldFrame" or
+-- "SomeFrame < UIParent".
+function ns.DescribeMouseFocus()
+    local focus
+    if GetMouseFoci then
+        local foci = GetMouseFoci()
+        focus = foci and foci[1]
+    elseif GetMouseFocus then
+        focus = GetMouseFocus()
+    end
+    local names = {}
+    for _ = 1, 6 do
+        if not focus then break end
+        if focus.IsForbidden and focus:IsForbidden() then
+            names[#names + 1] = "(protected frame)"
+            break
+        end
+        local ok, frameName = pcall(focus.GetDebugName or focus.GetName, focus)
+        names[#names + 1] = ok and frameName or "?"
+        local okParent, parent = pcall(focus.GetParent, focus)
+        focus = okParent and parent or nil
+    end
+    return #names > 0 and table.concat(names, " < ") or "nothing"
+end
+
+-- A plain string from a value that may be secret, or nil.
+local function PlainString(value)
+    if type(value) == "string" and not IsSecret(value) then return value end
+end
+
+local function IsGameFriend(unit)
+    if Bool(UnitIsPlayer, unit) ~= true then return false end
+    local ok, guid = pcall(UnitGUID, unit)
+    guid = ok and PlainString(guid)
+    if not guid then return false end
+    if C_FriendList and C_FriendList.IsFriend and Bool(C_FriendList.IsFriend, guid) then
+        return true
+    end
+    if C_BattleNet and C_BattleNet.GetAccountInfoByGUID then
+        local okInfo, info = pcall(C_BattleNet.GetAccountInfoByGUID, guid)
+        if okInfo and type(info) == "table" and not IsSecret(info.isFriend) and info.isFriend then
+            return true
+        end
+    end
+    return false
+end
+
+local RELATIONSHIP_TESTS = {
+    party = function(unit) return Bool(UnitInParty, unit) == true end,
+    -- UnitInRaid gives the unit's raid slot, or nil when it isn't in your raid.
+    raid = function(unit)
+        local ok, index = pcall(UnitInRaid, unit)
+        return ok and type(index) == "number" and not IsSecret(index)
+    end,
+    guild = function(unit) return Bool(UnitIsInMyGuild, unit) == true end,
+    friends = IsGameFriend,
+}
+
+-- Its unit type is ticked. A unit the game won't classify is included: it is shown like the rest.
+local function TypeEnabled(unit)
+    local category = SafeClassify(unit)
+    return not category or db.categories[category] == true
+end
+
+-- It is someone you know and that box is ticked.
+local function PersonEnabled(unit)
+    for _, info in ipairs(ns.RELATIONSHIPS) do
+        if db.relationships[info.key] and RELATIONSHIP_TESTS[info.key](unit) then
+            return true
+        end
+    end
+    return false
+end
+
+-- A player from the other faction, attackable or not: their faction's name ("Alliance"), or nil.
+local function OtherFaction(unit)
+    if Bool(UnitIsPlayer, unit) ~= true then return nil end
+    local okTheirs, theirs, theirsName = pcall(UnitFactionGroup, unit)
+    local okMine, mine = pcall(UnitFactionGroup, "player")
+    if not (okTheirs and okMine) or IsSecret(theirs) or IsSecret(theirsName) or IsSecret(mine) then return nil end
+    if (theirs == "Alliance" or theirs == "Horde") and theirs ~= mine then return theirsName or theirs end
+end
+
+-- The groups this unit is in, as a short list for under the plate ("Friend, Guild"), or nil.
+-- Every group that applies is named, ticked under Always Reveal For or not. A player from the
+-- other faction gets their faction's name, in red.
+function ns.GroupLabels(unit)
+    local names = {}
+    for _, info in ipairs(ns.RELATIONSHIPS) do
+        if RELATIONSHIP_TESTS[info.key](unit) then names[#names + 1] = info.short end
+    end
+    local faction = OtherFaction(unit)
+    if faction then names[#names + 1] = "|cffff4040" .. faction .. "|r" end
+    return #names > 0 and table.concat(names, ", ") or nil
+end
+
+-- Your target already has its nameplate on screen (ForeverUI's or Blizzard's), so hovering it
+-- needs no second one.
+local function IsVisibleFrame(frame)
+    if not frame or (frame.IsForbidden and frame:IsForbidden()) then return false end
+    local ok, visible, alpha = pcall(function() return frame:IsVisible(), frame:GetEffectiveAlpha() end)
+    return ok and visible and not IsSecret(alpha) and alpha > 0.05
+end
+
+local function HoveringShownTarget()
+    if Bool(UnitIsUnit, "mouseover", "target") ~= true then return false end
+    local ok, plate = pcall(C_NamePlate.GetNamePlateForUnit, "target")
+    if not ok or not plate then return false end
+    return IsVisibleFrame(rawget(plate, "foreverPlate")) or IsVisibleFrame(rawget(plate, "UnitFrame"))
+end
+
+local function ShouldShow()
+    if not db.enabled or not IsModifierHeld() or Bool(UnitExists, "mouseover") ~= true
+        or not MouseOverWorld() or HoveringShownTarget() then
+        return false
+    end
+    -- In an "Always Ignore In" place: nothing shows, unless people are set to win there.
+    if not IsActive() then
+        return db.peopleWin and PersonEnabled("mouseover")
+    end
+    return TypeEnabled("mouseover") or PersonEnabled("mouseover")
+end
+
+---------------------------------------------------------------------------
+-- Updating
+---------------------------------------------------------------------------
+
+function ns.Refresh()
     if not db then return end
-    local hovered = IsModifierHeld() and GetPlate("mouseover")
-    local target = db.showTarget and GetPlate("target")
-    for plate, category in pairs(plates) do
-        local hoverOnly = db.enabled and category and db.categories[category]
-        SetPlateShown(plate, not hoverOnly or plate == hovered or plate == target)
+    if ShouldShow() then
+        ns.Card.ShowFor("mouseover")
+    else
+        ns.Card.Hide()
     end
 end
 
-function ns.RescanPlates()
-    wipe(plates)
-    for _, plate in ipairs(C_NamePlate.GetNamePlates()) do
-        local unit = plate.namePlateUnitToken
-        if unit then
-            plates[plate] = SafeClassify(unit)
-        end
-    end
-    ns.Update()
+-- The on/off switch: /noh toggle, the key binding, and the Enable checkbox all use this.
+function ns.SetEnabled(on)
+    db.enabled = on and true or false
+    ns.Refresh()
+    if ns.RefreshOptions then ns.RefreshOptions() end
 end
 
--- Hover-only plates still need Blizzard's nameplates turned on for that unit type.
--- We only ever turn CVars on, never off, and CVar changes are blocked in combat.
-local pendingCVars = false
-function ns.ApplyCVars()
-    if not db or not db.enabled or not db.manageCVars then return end
-    if InCombatLockdown() then
-        pendingCVars = true
-        return
-    end
-    pendingCVars = false
-    for _, info in ipairs(ns.CATEGORIES) do
-        if db.categories[info.key] then
-            pcall(C_CVar.SetCVar, info.cvar, "1")
-        end
-    end
+function NameplateOnHover_Toggle()
+    if not db then return end
+    ns.SetEnabled(not db.enabled)
+    print(PREFIX .. (db.enabled and "|cff66ff66on|r" or "|cffff6666off|r"))
 end
+
+-- /noh debug: what the add-on sees right now.
+function ns.Debug()
+    local okName, name = pcall(UnitName, "mouseover")
+    local lines = {
+        ("on: %s, active here: %s, modifier held: %s"):format(
+            tostring(db.enabled), tostring(IsActive()), tostring(IsModifierHeld())),
+        ("unit under the mouse: %s (%s), type: %s, in the world: %s"):format(
+            tostring(Bool(UnitExists, "mouseover")), okName and not IsSecret(name) and tostring(name) or "?",
+            tostring(SafeClassify("mouseover")), tostring(MouseOverWorld())),
+        ("plate showing: %s, look: %s, hovering shown target: %s"):format(
+            tostring(ns.Card.IsShown()), tostring(ns.Card.style), tostring(HoveringShownTarget())),
+        "mouse is over: " .. ns.DescribeMouseFocus(),
+    }
+    for _, line in ipairs(lines) do print(PREFIX .. line) end
+end
+
+---------------------------------------------------------------------------
+-- Events
+---------------------------------------------------------------------------
 
 local function CopyDefaults(src, dst)
     for k, v in pairs(src) do
@@ -148,51 +356,55 @@ local function CopyDefaults(src, dst)
     return dst
 end
 
+local function LoadSettings()
+    local saved = NameplateOnHoverDB or {}
+    if saved.version ~= DB_VERSION then
+        -- Settings from earlier versions that no longer exist.
+        saved.showTarget, saved.manageCVars, saved.lastDebug = nil, nil, nil
+        saved.version = DB_VERSION
+    end
+    -- A /noh dumpplate recording only needs to reach disk once; don't carry it around.
+    saved.plateDump = nil
+    -- Modifier-key overrides existed briefly; they are gone.
+    saved.modifierShowsAll, saved.ignoreWithModifier = nil, nil
+    -- The group line under the plate was a choice once; it is always shown now.
+    saved.showGroupLabels = nil
+    -- One modifier key ("NONE", "SHIFT"...) became a set of them.
+    if saved.modifier ~= nil then
+        if type(saved.modifiers) ~= "table" then saved.modifiers = {} end
+        if saved.modifier ~= "NONE" then saved.modifiers[saved.modifier] = true end
+        saved.modifier = nil
+    end
+    -- Your own character was an option once; the game never reports it as hovered.
+    if type(saved.categories) == "table" then saved.categories.self = nil end
+    NameplateOnHoverDB = CopyDefaults(ns.DEFAULTS, saved)
+    return NameplateOnHoverDB
+end
+
 local events = CreateFrame("Frame")
 events:RegisterEvent("ADDON_LOADED")
-events:RegisterEvent("PLAYER_ENTERING_WORLD")
-events:RegisterEvent("PLAYER_REGEN_ENABLED")
-events:RegisterEvent("NAME_PLATE_UNIT_ADDED")
-events:RegisterEvent("NAME_PLATE_UNIT_REMOVED")
 events:RegisterEvent("UPDATE_MOUSEOVER_UNIT")
-events:RegisterEvent("PLAYER_TARGET_CHANGED")
-events:RegisterEvent("UNIT_FACTION")
 events:RegisterEvent("MODIFIER_STATE_CHANGED")
+events:RegisterEvent("PLAYER_REGEN_DISABLED")
+events:RegisterEvent("PLAYER_REGEN_ENABLED")
 
 events:SetScript("OnEvent", function(_, event, arg1)
     if event == "ADDON_LOADED" then
         if arg1 ~= ADDON_NAME then return end
-        NameplateOnHoverDB = CopyDefaults(ns.DEFAULTS, NameplateOnHoverDB or {})
-        db = NameplateOnHoverDB
-        ns.db = db
-        ns.CreateOptions()
         events:UnregisterEvent("ADDON_LOADED")
-    elseif event == "PLAYER_ENTERING_WORLD" then
-        ns.ApplyCVars()
-        ns.RescanPlates()
-    elseif event == "PLAYER_REGEN_ENABLED" then
-        if pendingCVars then ns.ApplyCVars() end
-    elseif event == "NAME_PLATE_UNIT_ADDED" then
-        local plate = C_NamePlate.GetNamePlateForUnit(arg1)
-        if plate then
-            plates[plate] = SafeClassify(arg1)
-            ns.Update()
-        end
-    elseif event == "NAME_PLATE_UNIT_REMOVED" then
-        local plate = C_NamePlate.GetNamePlateForUnit(arg1)
-        if plate then
-            plates[plate] = nil
-            SetPlateShown(plate, true) -- plates are recycled; never leave one hidden
-        end
-    elseif event == "UNIT_FACTION" then
-        -- Reaction can change (e.g. duels, mind control), so reclassify that plate.
-        local plate = arg1 and C_NamePlate.GetNamePlateForUnit(arg1)
-        if plate and plates[plate] ~= nil then
-            plates[plate] = SafeClassify(arg1)
-            ns.Update()
+        local ok, err = pcall(function()
+            db = LoadSettings()
+            ns.db = db
+            ns.CreateOptions()
+        end)
+        if ok then
+            print(PREFIX .. "|cff66ff66Loaded v" .. ns.VERSION .. "|r (" .. (db.enabled and "on" or "off")
+                .. "). /noh for settings, /noh toggle to switch on or off.")
+        else
+            print(PREFIX .. "|cffff6666Failed to load v" .. ns.VERSION .. ":|r " .. tostring(err))
         end
     else
-        ns.Update()
+        ns.Refresh()
     end
 end)
 
@@ -202,6 +414,140 @@ events:SetScript("OnUpdate", function(_, elapsed)
     elapsedSinceUpdate = elapsedSinceUpdate + elapsed
     if elapsedSinceUpdate >= UPDATE_INTERVAL then
         elapsedSinceUpdate = 0
-        ns.Update()
+        ns.Refresh()
     end
 end)
+
+---------------------------------------------------------------------------
+-- Recording the game's nameplate
+---------------------------------------------------------------------------
+
+-- /noh dumpplate: records how the game builds one of its own nameplates (frames, textures,
+-- fonts, sizes, anchors) into NameplateOnHoverDB.plateDump, written to disk on /reload. Used
+-- to make the Blizzard-look hover plate match the real thing. Only reads; changes nothing.
+
+local MAX_DEPTH = 5
+
+local function Safe(fn, ...)
+    local ok, a, b, c, d, e = pcall(fn, ...)
+    if ok then return a, b, c, d, e end
+end
+
+local function Num(value)
+    if type(value) ~= "number" or ns.IsSecret(value) then return tostring(value) end
+    return ("%.2f"):format(value)
+end
+
+local function Name(object)
+    if not object then return "nil" end
+    return Safe(object.GetDebugName, object) or Safe(object.GetName, object) or tostring(object)
+end
+
+local function Points(region)
+    local out = {}
+    for i = 1, (Safe(region.GetNumPoints, region) or 0) do
+        local point, relativeTo, relativePoint, x, y = Safe(region.GetPoint, region, i)
+        out[#out + 1] = ("%s>%s:%s(%s,%s)"):format(tostring(point), Name(relativeTo),
+            tostring(relativePoint), Num(x), Num(y))
+    end
+    return table.concat(out, " ")
+end
+
+-- The names a frame gives its children and regions (its parentKeys), so the dump says
+-- "healthBar" rather than just "a StatusBar".
+local function KeysOf(frame)
+    local keys = {}
+    for key, value in pairs(frame) do
+        if type(key) == "string" and type(value) == "table" and type(rawget(value, 0)) == "userdata" then
+            keys[value] = key
+        end
+    end
+    return keys
+end
+
+local function DumpRegion(lines, indent, key, region)
+    local kind = Safe(region.GetObjectType, region) or "?"
+    local base = ("%s%s [%s] shown=%s size=%sx%s layer=%s at %s"):format(indent, key or "-", kind,
+        tostring(Safe(region.IsShown, region)), Num(Safe(region.GetWidth, region)),
+        Num(Safe(region.GetHeight, region)), tostring(Safe(region.GetDrawLayer, region)), Points(region))
+    if kind == "Texture" then
+        local r, g, b, a = Safe(region.GetVertexColor, region)
+        local l, t, rr, bb = Safe(region.GetTexCoord, region)
+        base = base .. (" atlas=%s file=%s coords=%s,%s,%s,%s color=%s,%s,%s,%s blend=%s"):format(
+            tostring(Safe(region.GetAtlas, region)), tostring(Safe(region.GetTexture, region)),
+            Num(l), Num(t), Num(rr), Num(bb), Num(r), Num(g), Num(b), Num(a),
+            tostring(Safe(region.GetBlendMode, region)))
+    elseif kind == "FontString" then
+        local file, size, flags = Safe(region.GetFont, region)
+        local r, g, b = Safe(region.GetTextColor, region)
+        local text = Safe(region.GetText, region)
+        base = base .. (" font=%s size=%s flags=%s color=%s,%s,%s fontObject=%s justify=%s text=%s"):format(
+            tostring(file), Num(size), tostring(flags), Num(r), Num(g), Num(b),
+            Name(Safe(region.GetFontObject, region)), tostring(Safe(region.GetJustifyH, region)),
+            ns.IsSecret(text) and "secret" or tostring(text))
+    end
+    lines[#lines + 1] = base
+end
+
+local function DumpFrame(lines, indent, key, frame, depth)
+    if Safe(frame.IsForbidden, frame) then
+        lines[#lines + 1] = indent .. (key or "-") .. " (protected, can't be read)"
+        return
+    end
+    local kind = Safe(frame.GetObjectType, frame) or "?"
+    local line = ("%s%s [%s] %s shown=%s size=%sx%s scale=%s alpha=%s level=%s at %s"):format(indent,
+        key or "-", kind, Name(frame), tostring(Safe(frame.IsShown, frame)), Num(Safe(frame.GetWidth, frame)),
+        Num(Safe(frame.GetHeight, frame)), Num(Safe(frame.GetScale, frame)), Num(Safe(frame.GetAlpha, frame)),
+        tostring(Safe(frame.GetFrameLevel, frame)), Points(frame))
+    if kind == "StatusBar" then
+        local texture = Safe(frame.GetStatusBarTexture, frame)
+        local r, g, b = Safe(frame.GetStatusBarColor, frame)
+        line = line .. (" barTexture=%s barAtlas=%s barColor=%s,%s,%s"):format(
+            tostring(texture and Safe(texture.GetTexture, texture)),
+            tostring(texture and Safe(texture.GetAtlas, texture)), Num(r), Num(g), Num(b))
+    end
+    lines[#lines + 1] = line
+    if depth >= MAX_DEPTH then return end
+
+    local keys = KeysOf(frame)
+    local inner = indent .. "  "
+    local okRegions, regions = pcall(function() return { frame:GetRegions() } end)
+    for _, region in ipairs(okRegions and regions or {}) do
+        DumpRegion(lines, inner, keys[region], region)
+    end
+    local okChildren, children = pcall(function() return { frame:GetChildren() } end)
+    for _, child in ipairs(okChildren and children or {}) do
+        DumpFrame(lines, inner, keys[child], child, depth + 1)
+    end
+end
+
+-- Your target's plate if it has one, otherwise the first plate the game will let us read.
+local function FindPlate()
+    local plate = Safe(C_NamePlate.GetNamePlateForUnit, "target")
+    if plate then return plate, "target" end
+    for _, candidate in ipairs(Safe(C_NamePlate.GetNamePlates) or {}) do
+        local frame = rawget(candidate, "UnitFrame")
+        local unit = rawget(candidate, "namePlateUnitToken") or (frame and rawget(frame, "unit"))
+        return candidate, unit or "player"
+    end
+end
+
+function ns.DumpPlate()
+    local prefix = "|cff66ccffNameplate on Hover:|r "
+    local plate, unit = FindPlate()
+    if not plate then
+        print(prefix .. "the game isn't drawing any nameplates right now, so there's nothing to read. Stand near"
+            .. " a unit whose game nameplate is showing (an enemy usually works) and try again.")
+        return
+    end
+    local okName, name = pcall(UnitName, unit)
+    local lines = {
+        date("%Y-%m-%d %H:%M:%S"),
+        ("unit: %s (%s)"):format(unit, okName and not ns.IsSecret(name) and tostring(name) or "?"),
+        "UIParent scale: " .. Num(UIParent:GetEffectiveScale()),
+    }
+    DumpFrame(lines, "", "nameplate", plate, 0)
+    ns.db.plateDump = lines
+    print(prefix .. ("recorded the nameplate of %s (%d lines). /reload to save it to disk.")
+        :format(okName and not ns.IsSecret(name) and tostring(name) or unit, #lines))
+end

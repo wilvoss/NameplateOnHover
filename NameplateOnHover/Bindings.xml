@@ -1,0 +1,5 @@
+<Bindings>
+    <Binding name="NAMEPLATEONHOVER_TOGGLE" header="NAMEPLATEONHOVER" category="ADDONS">
+        NameplateOnHover_Toggle()
+    </Binding>
+</Bindings>

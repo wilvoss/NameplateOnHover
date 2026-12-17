@@ -467,6 +467,58 @@ local function AddCheckbox(label, note, get, set, font, tooltip, available)
     return row
 end
 
+-- A dropdown at the right end of a row, level with its first line: the game's standard one, or
+-- a button that steps through the choices if this client lacks it. choices: { value, label }.
+-- available: optional function; while it returns false the dropdown is greyed out. title and
+-- tooltip: optional, shown on hovering it, as for the row's checkbox.
+local DROPDOWN_WIDTH = 118 -- fits "All Always On" beside "Raid Subgroup" in half a box
+
+local function AddRowDropdown(row, choices, get, set, available, title, tooltip)
+    local section = currentBox.frame
+    local function Choose(value)
+        set(value)
+        ns.Refresh()
+        RefreshPage()
+    end
+    local ok, dropdown = pcall(CreateFrame, "DropdownButton", nil, row, "WowStyle1DropdownTemplate")
+    if ok and dropdown and dropdown.SetupMenu then
+        dropdown:SetWidth(DROPDOWN_WIDTH)
+        dropdown:SetupMenu(function(_, root)
+            for _, choice in ipairs(choices) do
+                root:CreateRadio(choice.label, function() return get() == choice.value end,
+                    function() Choose(choice.value) end)
+            end
+        end)
+    else
+        dropdown = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
+        dropdown:SetSize(DROPDOWN_WIDTH, 22)
+        dropdown:SetScript("OnClick", function()
+            local following = choices[1].value
+            for i, choice in ipairs(choices) do
+                if choice.value == get() then following = choices[i % #choices + 1].value end
+            end
+            Choose(following)
+        end)
+    end
+    dropdown:SetPoint("RIGHT", row, "TOPRIGHT", 0, -14)
+    if tooltip then
+        dropdown:SetMotionScriptsWhileDisabled(true)
+        dropdown:HookScript("OnEnter", function() ShowTooltip(row, section, title, tooltip) end)
+        dropdown:HookScript("OnLeave", HideTooltip)
+    end
+    refreshers[#refreshers + 1] = function()
+        dropdown:SetEnabled(PageEnabled() and (not available or available()))
+        if dropdown.GenerateMenu then
+            dropdown:GenerateMenu() -- shows the current choice
+        else
+            for _, choice in ipairs(choices) do
+                if choice.value == get() then dropdown:SetText(choice.label) end
+            end
+        end
+    end
+    return dropdown
+end
+
 local function AddHeader(label, description)
     local row = AddRow(24)
     local text = Text(row, "GameFontNormal")
@@ -735,15 +787,34 @@ function ns.CreateOptions()
     -- These add to the unit types above: a ticked group shows even if its type is unticked.
     StartBox()
     AddHeader("Always Revealed", "Individual members of selected groups always get a nameplate on hover.")
+    -- Each group has a choice of how far its nameplates go, in a dropdown on its row.
+    local REVEAL_MODES = {
+        { value = "unit", label = "Target Hover" },
+        { value = "group", label = "Group Hover" },
+        { value = "always", label = "All Always On" },
+    }
+    local function Choice(name, text)
+        return NORMAL_FONT_COLOR_CODE .. name .. "|r" .. BLUE_CODE .. " " .. text .. "|r"
+    end
+    local revealHelp = Choice("Target Hover:", "just the member you hover.") .. "\n"
+        .. Choice("Group Hover:", "hovering a member shows every nearby member's nameplate.") .. "\n"
+        .. Choice("All Always On:", "nearby members always have their nameplates.") .. "\n\n"
+        .. "The last two switch Always Show Nameplates on while someone in the group is online, outside "
+        .. "dungeons and raids, and show other units' names in place of their nameplates."
     for _, info in ipairs(ns.RELATIONSHIPS) do
-        -- A group that another one already covers (Raid Subgroup, inside Group Members) is
-        -- greyed out while that one is ticked.
+        -- A group that another one already covers (Raid Subgroup, inside Group) is greyed out
+        -- while that one is ticked.
         local available = info.coveredBy
             and function() return not db.relationships[info.coveredBy] end
-        AddCheckbox(info.label, nil,
+        local row = AddCheckbox(info.label, nil,
             function() return db.relationships[info.key] end,
             function(on) db.relationships[info.key] = on end,
             nil, info.tooltip, available)
+        AddRowDropdown(row, REVEAL_MODES,
+            function() return db.revealModes[info.key] end,
+            function(mode) db.revealModes[info.key] = mode end,
+            function() return db.relationships[info.key] and (not available or available()) end,
+            info.label, revealHelp)
     end
 
     StartPartnerBox()
@@ -1085,8 +1156,12 @@ SlashCmdList.NAMEPLATEONHOVER = function(msg)
         -- plate and probe results too. The one thing kept is a probe's unfinished restore (it
         -- can't put the game's settings back in combat), so the next load still does it.
         ns.RestoreProbeSettings()
-        local pending = ns.db and ns.db.probeRestore
-        NameplateOnHoverDB = pending and { probeRestore = pending } or nil
+        ns.RestoreTrackerSettings()
+        -- Game settings NOH couldn't put back yet (in combat) are kept, so the next load does it.
+        local probeRestore = ns.db and ns.db.probeRestore
+        local trackerRestore = ns.db and ns.db.trackerRestore
+        NameplateOnHoverDB = (probeRestore or trackerRestore)
+            and { probeRestore = probeRestore, trackerRestore = trackerRestore } or nil
         ReloadUI()
     elseif msg == "dumpplate" then
         -- Say so if it fails, rather than failing silently.

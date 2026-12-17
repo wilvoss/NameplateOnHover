@@ -19,16 +19,16 @@ ns.CATEGORIES = {
 
 -- Friends and family. These add to the unit types above: a group member shows even with
 -- Friendly Players off. Each test is defined below, once the safe readers exist.
--- The keys are older than the labels: "party" is Group Members (your party, or your whole
+-- The keys are older than the labels: "party" is Group (your party, or your whole
 -- raid) and "raid" is Raid Subgroup (your own group of five within a raid). coveredBy: greyed
 -- out while that one is ticked, since it already includes these people.
 ns.RELATIONSHIPS = {
     { key = "friends", label = "Friends", short = "Friend", tooltip = "Your friends list and Battle.net friends." },
-    { key = "guild",   label = "Guild Members", short = "Guild" },
-    { key = "party",   label = "Group Members", short = "Group",
+    { key = "guild",   label = "Guild", short = "Guild" },
+    { key = "party",   label = "Group", short = "Group",
       tooltip = "Everyone in your party or raid." },
     { key = "raid",    label = "Raid Subgroup", short = "Subgroup", coveredBy = "party",
-      tooltip = "Only your own group of five in a raid. Unavailable while Group Members is "
+      tooltip = "Only your own group of five in a raid. Unavailable while Group is "
           .. "ticked, since that already includes them." },
 }
 
@@ -70,9 +70,18 @@ ns.DEFAULTS = {
     peopleWin = true,
     relationships = {
         party = true,
-        raid = true, -- Raid Subgroup: greyed out while Group Members (party) is on
+        raid = true, -- Raid Subgroup: greyed out while Group (party) is on
         guild = true,
         friends = true,
+    },
+    -- How far each Always Revealed group's nameplates go (the dropdown on its row): "unit" =
+    -- just the hovered member gets one (Target Hover), "group" = hovering a member reveals every
+    -- member's (Group Hover), "always" = members always have theirs (All Always On).
+    revealModes = {
+        friends = "unit",
+        guild = "unit",
+        party = "unit",
+        raid = "unit",
     },
     -- The minimap button: where it sits round the map's edge (degrees, 0 = east, counter-
     -- clockwise) and whether /noh minimap has hidden it.
@@ -240,7 +249,7 @@ local function InMyRaid(unit)
 end
 
 local RELATIONSHIP_TESTS = {
-    -- Group Members: in your party, or anywhere in your raid.
+    -- Group: in your party, or anywhere in your raid.
     party = function(unit) return Bool(UnitInParty, unit) == true or InMyRaid(unit) end,
     -- Raid Subgroup: the party1-4 units are always your own group of five, in a raid too.
     raid = function(unit)
@@ -391,6 +400,32 @@ local function ShouldShow()
     return TypeEnabled("mouseover") or PersonEnabled("mouseover")
 end
 
+local RELATIONSHIP_BY_KEY = {}
+for _, info in ipairs(ns.RELATIONSHIPS) do RELATIONSHIP_BY_KEY[info.key] = info end
+
+-- The group's reveal choice, or "unit" while it's unticked or covered by another ticked group
+-- (Raid Subgroup while Group is ticked: Group's choice applies to them).
+local function RevealMode(key)
+    local coveredBy = RELATIONSHIP_BY_KEY[key].coveredBy
+    if not db.relationships[key] or (coveredBy and db.relationships[coveredBy]) then return "unit" end
+    return db.revealModes[key] or "unit"
+end
+
+-- When a member of each group set to Group Hover was last hovered, by group key.
+local hoverAt = {}
+
+-- Notes the groups of the unit under the mouse, if hovering would give them a plate here (keys
+-- held, not kept out by an Always Ignored place), whether or not they already have one.
+local function NoteHoveredGroups()
+    if not db.enabled or not IsModifierHeld() or not MouseoverInWorld() then return end
+    if not IsActive() and not db.peopleWin then return end
+    for _, info in ipairs(ns.RELATIONSHIPS) do
+        if RevealMode(info.key) == "group" and RELATIONSHIP_TESTS[info.key]("mouseover") then
+            hoverAt[info.key] = GetTime()
+        end
+    end
+end
+
 ---------------------------------------------------------------------------
 -- Updating
 ---------------------------------------------------------------------------
@@ -402,6 +437,7 @@ function ns.Refresh()
     else
         ns.Card.Hide()
     end
+    NoteHoveredGroups()
 end
 
 -- The on/off switch: /noh toggle, the key binding, and the Enable checkbox all use this.
@@ -538,7 +574,16 @@ local function LoadSettings()
     end
     -- Your own character was an option once; the game never reports it as hovered.
     if type(saved.categories) == "table" then saved.categories.self = nil end
+    -- Friends had the only reveal choice at first.
+    if saved.friendsMode ~= nil then
+        if type(saved.revealModes) ~= "table" then saved.revealModes = {} end
+        saved.revealModes.friends = saved.friendsMode
+        saved.friendsMode = nil
+    end
     NameplateOnHoverDB = CopyDefaults(ns.DEFAULTS, saved)
+    for key, mode in pairs(NameplateOnHoverDB.revealModes) do
+        if mode ~= "unit" and mode ~= "group" and mode ~= "always" then NameplateOnHoverDB.revealModes[key] = "unit" end
+    end
     return NameplateOnHoverDB
 end
 
@@ -548,6 +593,7 @@ events:RegisterEvent("UPDATE_MOUSEOVER_UNIT")
 events:RegisterEvent("MODIFIER_STATE_CHANGED")
 events:RegisterEvent("PLAYER_REGEN_DISABLED")
 events:RegisterEvent("PLAYER_REGEN_ENABLED")
+events:RegisterEvent("PLAYER_LOGOUT")
 
 events:SetScript("OnEvent", function(_, event, arg1)
     if event == "ADDON_LOADED" then
@@ -559,8 +605,9 @@ events:SetScript("OnEvent", function(_, event, arg1)
             ns.CreateOptions()
             ns.CreateMinimapButton()
             HookTooltip()
-            -- A probe cut short by a crash or disconnect left its settings switched on.
+            -- A probe or friends' plates cut short by a crash or disconnect left settings switched on.
             ns.RestoreProbeSettings()
+            ns.RestoreTrackerSettings()
         end)
         if ok then
             print(PREFIX .. "|cff66ff66Loaded v" .. ns.VERSION .. "|r (" .. (db.enabled and "on" or "off")
@@ -568,6 +615,9 @@ events:SetScript("OnEvent", function(_, event, arg1)
         else
             print(PREFIX .. "|cffff6666Failed to load v" .. ns.VERSION .. ":|r " .. tostring(err))
         end
+    elseif event == "PLAYER_LOGOUT" then
+        -- Also on /reload. Leave the game's settings as they were; the next load switches them on again.
+        if db then ns.RestoreTrackerSettings() end
     else
         if event == "UPDATE_MOUSEOVER_UNIT" then mouseoverFromUI = false end
         if event == "PLAYER_REGEN_ENABLED" and db and db.probeRestore and not ns.IsProbing() then
@@ -756,10 +806,11 @@ local function WriteCVar(cvar, value)
     return ok and ReadCVar(cvar) == value
 end
 
--- Puts back the settings a probe changed. They're saved in the DB first, so a crash or a
--- disconnect mid-probe is undone on the next load. In combat the game refuses, so it waits.
-function ns.RestoreProbeSettings()
-    local saved = db and db.probeRestore
+-- Puts back the settings saved under db[key] before they were changed. They're saved in the DB
+-- first, so a crash or a disconnect is undone on the next load. In combat the game refuses, so
+-- it waits.
+local function RestoreSaved(key)
+    local saved = db and db[key]
     if type(saved) ~= "table" then return true end
     if InCombatLockdown() then return false end
     local done = true
@@ -770,9 +821,11 @@ function ns.RestoreProbeSettings()
             done = false
         end
     end
-    if done then db.probeRestore = nil end
+    if done then db[key] = nil end
     return done
 end
+
+function ns.RestoreProbeSettings() return RestoreSaved("probeRestore") end
 
 -- While probing, every plate the probe brings out is drawn invisible (alpha 0), so switching the
 -- settings doesn't flash every nearby plate on screen. It's also the trick the real feature would
@@ -901,35 +954,9 @@ local function InThisZone(zone)
     return zone ~= nil and (zone == Safe(GetRealZoneText) or zone == Safe(GetZoneText))
 end
 
-local function DescribeWhoIsAround()
-    local group, groupInSight, subgroupInSight = 0, 0, 0
-    local inRaid = Bool(IsInRaid) == true
-    local count = inRaid and (Safe(GetNumGroupMembers) or 0) or 4
-    for i = 1, count do
-        local unit = (inRaid and "raid" or "party") .. i
-        if Bool(UnitExists, unit) == true and Bool(UnitIsUnit, unit, "player") ~= true then
-            group = group + 1
-            if Bool(UnitIsVisible, unit) == true then groupInSight = groupInSight + 1 end
-        end
-    end
-    for i = 1, 4 do
-        if Bool(UnitIsVisible, "party" .. i) == true then subgroupInSight = subgroupInSight + 1 end
-    end
-
-    local guild, guildHere = 0, 0
-    if Bool(IsInGuild) == true then
-        local me = PlainString(Safe(UnitName, "player"))
-        for i = 1, Safe(GetNumGuildMembers) or 0 do
-            -- pcall rather than Safe: Safe only passes on five values, and online is the ninth.
-            local ok, name, _, _, _, _, zone, _, _, online = pcall(GetGuildRosterInfo, i)
-            name = ok and PlainString(name)
-            if name and not IsSecret(online) and online == true and name:match("^[^%-]+") ~= me then
-                guild = guild + 1
-                if InThisZone(zone) then guildHere = guildHere + 1 end
-            end
-        end
-    end
-
+-- Friends online in WoW, and how many of them are in this zone. A Battle.net friend who's also on
+-- your character friends list counts twice.
+local function CountFriendsOnline()
     local friends, friendsHere = 0, 0
     if C_FriendList and C_FriendList.GetNumFriends then
         for i = 1, Safe(C_FriendList.GetNumFriends) or 0 do
@@ -952,7 +979,44 @@ local function DescribeWhoIsAround()
             end
         end
     end
+    return friends, friendsHere
+end
 
+-- Guildmates online (not counting you), and how many of them are in this zone.
+local function CountGuildOnline()
+    local guild, guildHere = 0, 0
+    if Bool(IsInGuild) == true then
+        local me = PlainString(Safe(UnitName, "player"))
+        for i = 1, Safe(GetNumGuildMembers) or 0 do
+            -- pcall rather than Safe: Safe only passes on five values, and online is the ninth.
+            local ok, name, _, _, _, _, zone, _, _, online = pcall(GetGuildRosterInfo, i)
+            name = ok and PlainString(name)
+            if name and not IsSecret(online) and online == true and name:match("^[^%-]+") ~= me then
+                guild = guild + 1
+                if InThisZone(zone) then guildHere = guildHere + 1 end
+            end
+        end
+    end
+    return guild, guildHere
+end
+
+local function DescribeWhoIsAround()
+    local group, groupInSight, subgroupInSight = 0, 0, 0
+    local inRaid = Bool(IsInRaid) == true
+    local count = inRaid and (Safe(GetNumGroupMembers) or 0) or 4
+    for i = 1, count do
+        local unit = (inRaid and "raid" or "party") .. i
+        if Bool(UnitExists, unit) == true and Bool(UnitIsUnit, unit, "player") ~= true then
+            group = group + 1
+            if Bool(UnitIsVisible, unit) == true then groupInSight = groupInSight + 1 end
+        end
+    end
+    for i = 1, 4 do
+        if Bool(UnitIsVisible, "party" .. i) == true then subgroupInSight = subgroupInSight + 1 end
+    end
+
+    local guild, guildHere = CountGuildOnline()
+    local friends, friendsHere = CountFriendsOnline()
     return ("Group %d (%d in sight), Subgroup in sight %d, Guild %d online (%d in this zone), Friends %d online"
         .. " in WoW (%d in this zone)"):format(group, groupInSight, subgroupInSight, guild, guildHere,
         friends, friendsHere)
@@ -1029,6 +1093,11 @@ end
 function ns.Probe(showResults)
     if probing or hider:IsShown() then
         print(PREFIX .. "a probe is already running.")
+        return
+    end
+    if ns.IsTracking() then
+        print(PREFIX .. "NOH has Always Show Nameplates switched on for Always Revealed groups right now."
+            .. " Set every group to Target Hover to probe.")
         return
     end
     if InCombatLockdown() then
@@ -1136,3 +1205,264 @@ function ns.Probe(showResults)
     StartHiding()
     RunStep(1)
 end
+
+---------------------------------------------------------------------------
+-- Always Revealed groups' nameplates
+---------------------------------------------------------------------------
+
+-- Groups set to Group Hover or All Always On. A spot over someone's head only comes from their
+-- game nameplate, and with Always Show Nameplates off the game makes very few. So while either
+-- choice is in use NOH switches it on (and friendly players' plates, if they're off): out of
+-- combat (the game won't change these in combat), outside dungeons and raids (friendly plates are
+-- locked away from add-ons there), and only while that group has someone online. It puts them
+-- back when it stops, on logout and /reload, and on the next load after a crash.
+--
+-- The game then makes plates for everyone nearby, which aren't wanted on screen, so NOH gives
+-- each plate one of three looks:
+--   shown:  left as the game or ForeverUI draws it. Your target, enemies while you're in combat,
+--           and members of those groups (always, or while you hover a member);
+--   name:   the plate is hidden and NOH draws the unit's name in its place, since a unit with a
+--           plate loses the name over its head. Only if the game is set to show that kind of name;
+--   hidden: nothing.
+-- Plates are hidden the way the probe hides them: the game's and ForeverUI's frames inside the
+-- plate are kept at alpha 0.
+
+local TRACKER_CVARS = { nameplateShowAll = "1", nameplateShowFriendlyPlayers = "1" }
+local TRACKER_CHECK = 0.1  -- seconds between decisions
+local ONLINE_CHECK = 2     -- seconds between counts of friends and guildmates online
+local REVEAL_LINGER = 0.3  -- a group stays revealed this long after the mouse leaves a member
+local tracking = false
+local looks = {}           -- plate -> "shown", "name" or "hidden"
+local labels, spareLabels = {}, {}
+local online, onlineCountedAt = {}, nil -- group key -> someone in it is online
+local tracker = CreateFrame("Frame")
+tracker:Hide()
+
+function ns.IsTracking() return tracking or tracker:IsShown() end
+function ns.RestoreTrackerSettings() return RestoreSaved("trackerRestore") end
+
+-- The game is set to show this kind of unit's name over its head (true when it won't say).
+local function NameWanted(unit)
+    local function NotOff(cvar) return ReadCVar(cvar) ~= "0" end
+    local friendly = Bool(UnitIsFriend, "player", unit) == true
+    if Bool(UnitIsPlayer, unit) == true then
+        return NotOff(friendly and "UnitNameFriendlyPlayerName" or "UnitNameEnemyPlayerName")
+    end
+    if Bool(UnitPlayerControlled, unit) == true then
+        return NotOff(friendly and "UnitNameFriendlyPetName" or "UnitNameEnemyPetName")
+    end
+    if ReadCVar("UnitNameNPC") == "1" then return true end
+    return NotOff(friendly and "UnitNameFriendlySpecialNPCName" or "UnitNameHostleNPC")
+end
+
+-- Friendly players in their class colour, everyone else in the game's friend-or-foe colour.
+local function ColorLabel(text, unit)
+    if IsFriendlyPlayer(unit) then
+        local ok, _, classFile = pcall(UnitClass, unit)
+        local color = ok and PlainString(classFile) and RAID_CLASS_COLORS and RAID_CLASS_COLORS[classFile]
+        if color then
+            text:SetTextColor(color.r, color.g, color.b)
+            return
+        end
+    end
+    if not pcall(function() text:SetTextColor(UnitSelectionColor(unit, true)) end) then
+        text:SetTextColor(1, 1, 1)
+    end
+end
+
+local function ReleaseLabel(plate)
+    local label = labels[plate]
+    if not label then return end
+    labels[plate] = nil
+    label:Hide()
+    label:ClearAllPoints()
+    spareLabels[#spareLabels + 1] = label
+end
+
+-- NOH's name in place of a hidden plate. Its own frame, anchored to the plate (nothing is
+-- written onto the game's frames).
+local function ShowLabel(plate, unit)
+    local label = labels[plate]
+    if not label then
+        label = table.remove(spareLabels)
+        if not label then
+            label = CreateFrame("Frame", nil, UIParent)
+            label:SetFrameStrata("BACKGROUND")
+            label:SetSize(1, 1)
+            label:EnableMouse(false)
+            label.text = label:CreateFontString(nil, "OVERLAY")
+            label.text:SetFontObject(rawget(_G, "SystemFont_NamePlate_Outlined") or GameFontNormalSmall)
+            label.text:SetPoint("CENTER")
+        end
+        labels[plate] = label
+        label:SetPoint("CENTER", plate, "CENTER")
+    end
+    if not pcall(function() label.text:SetText(UnitName(unit)) end) then label.text:SetText("") end
+    ColorLabel(label.text, unit)
+    label:Show()
+end
+
+local function SetLook(plate, look, unit)
+    local unitFrame, fuiPlate = rawget(plate, "UnitFrame"), rawget(plate, "foreverPlate")
+    if look == "shown" then
+        UnhideFrame(unitFrame)
+        UnhideFrame(fuiPlate)
+    else
+        HideFrame(unitFrame)
+        HideFrame(fuiPlate)
+    end
+    if look == "name" then ShowLabel(plate, unit) else ReleaseLabel(plate) end
+    looks[plate] = look
+end
+
+-- What's true for every plate right now. Plates are compared as frames: asking whether a plate's
+-- unit is your target can come back secret.
+-- revealing: group key -> its members' plates show (All Always On, or a member was just
+-- hovered). subgroup: the plates of party1-4, your own five; the Raid Subgroup test can't be used
+-- on a plate's unit (it found nobody in run 5).
+local function Situation()
+    local now = {
+        target = Safe(C_NamePlate.GetNamePlateForUnit, "target"),
+        hovered = Safe(C_NamePlate.GetNamePlateForUnit, "mouseover"),
+        self = Safe(C_NamePlate.GetNamePlateForUnit, "player"),
+        revealing = {},
+        subgroup = {},
+        inCombat = InCombatLockdown() or Bool(UnitAffectingCombat, "player") == true,
+    }
+    for _, info in ipairs(ns.RELATIONSHIPS) do
+        local mode = RevealMode(info.key)
+        now.revealing[info.key] = mode == "always"
+            or (mode == "group" and hoverAt[info.key] ~= nil and GetTime() - hoverAt[info.key] < REVEAL_LINGER)
+    end
+    for i = 1, 4 do
+        local plate = Safe(C_NamePlate.GetNamePlateForUnit, "party" .. i)
+        if plate then now.subgroup[plate] = true end
+    end
+    return now
+end
+
+local function IsMember(key, plate, unit, now)
+    if key == "raid" then return now.subgroup[plate] == true end
+    return RELATIONSHIP_TESTS[key](unit)
+end
+
+local function LookFor(plate, unit, now)
+    if plate == now.target or plate == now.self or not unit then return "shown" end
+    if now.inCombat and Bool(UnitCanAttack, "player", unit) == true then return "shown" end
+    if IsFriendlyPlayer(unit) then
+        for _, info in ipairs(ns.RELATIONSHIPS) do
+            -- With Group Hover, the member you're hovering keeps NOH's plate at the cursor, as usual.
+            if now.revealing[info.key] and (RevealMode(info.key) == "always" or plate ~= now.hovered)
+                    and IsMember(info.key, plate, unit, now) then
+                return "shown"
+            end
+        end
+    end
+    return NameWanted(unit) and "name" or "hidden"
+end
+
+local function Decide(plate, now)
+    if not plate or Safe(plate.IsForbidden, plate) then return end
+    local unit = PlateUnit(plate)
+    SetLook(plate, LookFor(plate, unit, now), unit)
+end
+
+local function DecideAll()
+    local now = Situation()
+    for _, plate in ipairs(Safe(C_NamePlate.GetNamePlates) or {}) do Decide(plate, now) end
+    -- Names over plates the game has taken away.
+    for plate in pairs(labels) do
+        if not Safe(plate.IsShown, plate) or not PlateUnit(plate) then ReleaseLabel(plate) end
+    end
+end
+
+tracker:SetScript("OnEvent", function(_, event, unit)
+    local plate = Safe(C_NamePlate.GetNamePlateForUnit, unit)
+    if not plate then return end
+    if event == "NAME_PLATE_UNIT_ADDED" then
+        Decide(plate, Situation())
+    else
+        -- Stays hidden: the game hands the plate to someone else next, and NOH decides then.
+        ReleaseLabel(plate)
+    end
+end)
+-- Every frame: owners set alpha too (ForeverUI fades plates, or builds its plate a moment after
+-- the game's), so hidden plates are hidden again.
+tracker:SetScript("OnUpdate", function()
+    for plate, look in pairs(looks) do
+        if look ~= "shown" then
+            HideFrame(rawget(plate, "UnitFrame"))
+            HideFrame(rawget(plate, "foreverPlate"))
+        end
+    end
+end)
+
+local function TrackingWanted()
+    if not db.enabled or probing or hider:IsShown() then return false end
+    local _, instanceType = IsInInstance()
+    if instanceType == "party" or instanceType == "raid" then return false end
+    if not IsActive() and not db.peopleWin then return false end
+    local time = GetTime()
+    if not onlineCountedAt or time - onlineCountedAt >= ONLINE_CHECK then
+        onlineCountedAt = time
+        online.friends = CountFriendsOnline() > 0
+        online.guild = CountGuildOnline() > 0
+        online.party = Bool(IsInGroup) == true
+        online.raid = online.party
+    end
+    for _, info in ipairs(ns.RELATIONSHIPS) do
+        if RevealMode(info.key) ~= "unit" and online[info.key] then return true end
+    end
+    return false
+end
+
+local function StartTracking()
+    if InCombatLockdown() then return end
+    local restore = {}
+    for cvar, value in pairs(TRACKER_CVARS) do
+        local current = ReadCVar(cvar)
+        if current and current ~= value then restore[cvar] = current end
+    end
+    -- Already on: the game draws everyone's plate anyway, so there's nothing to do.
+    if not next(restore) then return end
+    db.trackerRestore = restore -- saved before anything changes
+    tracking = true
+    tracker:RegisterEvent("NAME_PLATE_UNIT_ADDED")
+    tracker:RegisterEvent("NAME_PLATE_UNIT_REMOVED")
+    tracker:Show()
+    DecideAll() -- the plates already on screen, before the new ones arrive
+    for cvar in pairs(restore) do WriteCVar(cvar, TRACKER_CVARS[cvar]) end
+end
+
+local function StopTracking()
+    if not ns.RestoreTrackerSettings() then return end -- in combat: try again after it
+    tracking = false
+    tracker:UnregisterAllEvents()
+    -- The plates come back once the game has taken the extra ones away.
+    C_Timer.After(PROBE_UNHIDE_DELAY, function()
+        if tracking then return end
+        tracker:Hide()
+        for plate in pairs(looks) do
+            UnhideFrame(rawget(plate, "UnitFrame"))
+            UnhideFrame(rawget(plate, "foreverPlate"))
+        end
+        wipe(looks)
+        for plate in pairs(labels) do ReleaseLabel(plate) end
+    end)
+end
+
+local driver = CreateFrame("Frame")
+local sinceCheck = 0
+driver:SetScript("OnUpdate", function(_, elapsed)
+    sinceCheck = sinceCheck + elapsed
+    if sinceCheck < TRACKER_CHECK or not db then return end
+    sinceCheck = 0
+    local wanted = TrackingWanted()
+    if wanted and not tracking then
+        StartTracking()
+    elseif not wanted and tracking then
+        StopTracking()
+    elseif tracking then
+        DecideAll()
+    end
+end)

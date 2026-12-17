@@ -1009,22 +1009,102 @@ function ns.CreateMinimapButton()
     ns.RefreshMinimapButton()
 end
 
+-- /noh results: the last /noh probe's full results in a window, without a /reload. The text can
+-- be copied (it opens with everything selected, so Ctrl+C is enough) but not changed. Esc or the X
+-- closes it.
+local RESULTS_WIDTH, RESULTS_HEIGHT, RESULTS_PAD = 480, 280, 10
+local resultsWindow
+
+local function ShowResults()
+    if not resultsWindow then
+        local window = CreateFrame("Frame", "NameplateOnHoverResults", UIParent)
+        window:SetSize(RESULTS_WIDTH, RESULTS_HEIGHT)
+        window:SetPoint("CENTER")
+        window:SetFrameStrata("DIALOG")
+        window:SetMovable(true)
+        window:EnableMouse(true)
+        window:RegisterForDrag("LeftButton")
+        window:SetScript("OnDragStart", window.StartMoving)
+        window:SetScript("OnDragStop", window.StopMovingOrSizing)
+        window:SetClampedToScreen(true)
+        StyleTooltip(window)
+        tinsert(UISpecialFrames, "NameplateOnHoverResults") -- Esc closes it
+
+        local title = window:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        title:SetPoint("TOPLEFT", RESULTS_PAD, -RESULTS_PAD)
+        title:SetText("NOH Probe Results")
+        local close = CreateFrame("Button", nil, window, "UIPanelCloseButton")
+        close:SetPoint("TOPRIGHT", -2, -2)
+
+        local scroll = CreateFrame("ScrollFrame", nil, window, "UIPanelScrollFrameTemplate")
+        scroll:SetPoint("TOPLEFT", RESULTS_PAD, -(RESULTS_PAD + 22))
+        scroll:SetPoint("BOTTOMRIGHT", -(RESULTS_PAD + 22), RESULTS_PAD)
+        local box = CreateFrame("EditBox", nil, scroll)
+        box:SetMultiLine(true)
+        box:SetAutoFocus(false)
+        box:SetFontObject(GameFontHighlightSmall)
+        local _, size = box:GetFont()
+        box:SetSpacing((size or 10) * (LINE_HEIGHT - 1))
+        box:SetWidth(RESULTS_WIDTH - 2 * RESULTS_PAD - 22)
+        box:SetScript("OnEscapePressed", function() window:Hide() end)
+        -- Read only: typing puts the results straight back.
+        box:SetScript("OnTextChanged", function(self, userInput)
+            if userInput then self:SetText(window.text or "") end
+        end)
+        scroll:SetScrollChild(box)
+        window.box = box
+        resultsWindow = window
+    end
+    local lines = ns.db and ns.db.probeResult
+    resultsWindow.text = type(lines) == "table" and table.concat(lines, "\n")
+        or "No probe results yet. Run /noh probe first."
+    resultsWindow.box:SetText(resultsWindow.text)
+    resultsWindow.box:SetCursorPosition(0)
+    resultsWindow:Show()
+    -- Selected from the start, ready for Ctrl+C. A frame later, so the chat box closing after a
+    -- slash command doesn't take the focus back.
+    C_Timer.After(0, function()
+        if not resultsWindow:IsShown() then return end
+        resultsWindow.box:SetFocus()
+        resultsWindow.box:HighlightText()
+    end)
+end
+ns.ShowResults = ShowResults -- /noh probe -r opens it when the probe finishes
+
 SLASH_NAMEPLATEONHOVER1 = "/noh"
 SLASH_NAMEPLATEONHOVER2 = "/nameplateonhover"
 SlashCmdList.NAMEPLATEONHOVER = function(msg)
-    msg = msg and msg:lower():match("^%s*(%S*)") or ""
+    local options
+    msg, options = (msg or ""):lower():match("^%s*(%S*)%s*(.-)%s*$")
+    msg, options = msg or "", options or ""
     if msg == "debug" then
         ns.Debug()
     elseif msg == "reset" then
         -- Back to the defaults a first-time user gets: the saved settings are dropped, and the
-        -- reload writes nothing back, so the next load starts fresh.
-        NameplateOnHoverDB = nil
+        -- reload writes nothing back, so the next load starts fresh. That erases the recorded
+        -- plate and probe results too. The one thing kept is a probe's unfinished restore (it
+        -- can't put the game's settings back in combat), so the next load still does it.
+        ns.RestoreProbeSettings()
+        local pending = ns.db and ns.db.probeRestore
+        NameplateOnHoverDB = pending and { probeRestore = pending } or nil
         ReloadUI()
     elseif msg == "dumpplate" then
         -- Say so if it fails, rather than failing silently.
         local ok, err = pcall(ns.DumpPlate)
         if not ok then
             print("|cff66ccffNameplate on Hover:|r |cffff6666dumpplate failed:|r " .. tostring(err))
+        end
+    elseif msg == "results" then
+        ShowResults()
+    elseif msg == "probe" then
+        local showResults = options == "-r" -- open the results window when it finishes
+        local ok, err = pcall(ns.Probe, showResults)
+        if not ok then
+            -- The error goes to disk after /reload, so it can be read without copying it out of chat.
+            if ns.db then ns.db.probeResult = { date("%Y-%m-%d %H:%M:%S"), "probe failed: " .. tostring(err) } end
+            print("|cff66ccffNameplate on Hover:|r |cffff6666probe failed.|r /noh results shows the error;"
+                .. " /reload writes it to disk.")
+            if showResults then ShowResults() end
         end
     elseif msg == "minimap" then
         ns.db.minimap.hide = not ns.db.minimap.hide

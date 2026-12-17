@@ -523,7 +523,8 @@ local function LoadSettings()
         saved.showTarget, saved.manageCVars, saved.lastDebug = nil, nil, nil
         saved.version = DB_VERSION
     end
-    -- A /noh dumpplate recording only needs to reach disk once; don't carry it around.
+    -- A /noh dumpplate recording only needs to reach disk once; don't carry it around. A /noh
+    -- probe result stays until the next probe or /noh reset, so a second /reload doesn't lose it.
     saved.plateDump = nil
     -- Modifier-key overrides existed briefly; they are gone.
     saved.modifierShowsAll, saved.ignoreWithModifier = nil, nil
@@ -558,6 +559,8 @@ events:SetScript("OnEvent", function(_, event, arg1)
             ns.CreateOptions()
             ns.CreateMinimapButton()
             HookTooltip()
+            -- A probe cut short by a crash or disconnect left its settings switched on.
+            ns.RestoreProbeSettings()
         end)
         if ok then
             print(PREFIX .. "|cff66ff66Loaded v" .. ns.VERSION .. "|r (" .. (db.enabled and "on" or "off")
@@ -567,6 +570,9 @@ events:SetScript("OnEvent", function(_, event, arg1)
         end
     else
         if event == "UPDATE_MOUSEOVER_UNIT" then mouseoverFromUI = false end
+        if event == "PLAYER_REGEN_ENABLED" and db and db.probeRestore and not ns.IsProbing() then
+            ns.RestoreProbeSettings()
+        end
         ns.Refresh()
     end
 end)
@@ -714,4 +720,419 @@ function ns.DumpPlate()
     ns.db.plateDump = lines
     print(prefix .. ("recorded the nameplate of %s (%d lines). /reload to save it to disk.")
         :format(okName and not ns.IsSecret(name) and tostring(name) or unit, #lines))
+end
+
+---------------------------------------------------------------------------
+-- Probing friendly nameplates
+---------------------------------------------------------------------------
+
+-- /noh probe: a test for lighting up a whole group from one hover. NOH would let the game make
+-- friendly plates, hide them, and use them only as screen positions. This checks whether that can
+-- work here: it switches friendly plates on for a moment (then Always Show Nameplates too, if it's
+-- off), counts the plates it can read for each group, and puts both settings back. Out of combat
+-- only; the game won't change nameplate settings in combat. The results go to chat and to
+-- NameplateOnHoverDB.probeResult, written to disk on /reload.
+
+local PROBE_CVARS = { "nameplateShowFriends", "nameplateShowAll", "nameplateShowOnlyNameForFriendlyPlayerUnits" }
+local PROBE_LOOKUPS = {
+    "nameplateShowFriends", "nameplateShowFriendlyPlayers", "nameplateShowFriendlyNPCs", "nameplateShowFriendlyNpcs",
+    "nameplateShowEnemies", "nameplateShowAll", "nameplateShowOnlyNameForFriendlyPlayerUnits",
+    "nameplateMinAlpha", "nameplateMaxAlpha", "nameplateSelectedAlpha", "nameplateNotSelectedAlpha",
+    "nameplateOccludedAlphaMult",
+}
+local PROBE_WAIT = 0.6 -- seconds for the game to make the plates after a setting changes
+local PROBE_NAMES = 12 -- the most names listed per step
+local probing = false
+
+function ns.IsProbing() return probing end
+
+local function ReadCVar(cvar)
+    local ok, value = pcall(GetCVar, cvar)
+    if ok and not IsSecret(value) then return value end
+end
+
+local function WriteCVar(cvar, value)
+    local ok = pcall(SetCVar, cvar, value)
+    return ok and ReadCVar(cvar) == value
+end
+
+-- Puts back the settings a probe changed. They're saved in the DB first, so a crash or a
+-- disconnect mid-probe is undone on the next load. In combat the game refuses, so it waits.
+function ns.RestoreProbeSettings()
+    local saved = db and db.probeRestore
+    if type(saved) ~= "table" then return true end
+    if InCombatLockdown() then return false end
+    local done = true
+    for cvar, value in pairs(saved) do
+        if ReadCVar(cvar) == value or WriteCVar(cvar, value) then
+            saved[cvar] = nil
+        else
+            done = false
+        end
+    end
+    if done then db.probeRestore = nil end
+    return done
+end
+
+-- While probing, every plate the probe brings out is drawn invisible (alpha 0), so switching the
+-- settings doesn't flash every nearby plate on screen. It's also the trick the real feature would
+-- rely on, so the counts report whether it held. Plates already on screen are left alone.
+-- The game sets the alpha of its base plate frame itself every frame (setting it to 0 didn't
+-- hold: 37 of 40 plates still showed on 2026-12-17), so what's hidden is what's drawn inside
+-- it: the game's own plate (UnitFrame) and ForeverUI's (foreverPlate). Their owners set their
+-- alpha too (ForeverUI fades plates), so a hook on SetAlpha notes the alpha they wanted and puts
+-- it back to 0, and it's reapplied every frame as well. The wanted alphas come back a moment
+-- after the settings, once the game has taken the extra plates away.
+local PROBE_UNHIDE_DELAY = 0.3
+local keepShown, hiddenAlpha = {}, {}
+local hookedAlpha = setmetatable({}, { __mode = "k" })
+local settingZero = false
+local hider = CreateFrame("Frame")
+hider:Hide()
+
+local function ZeroAlpha(frame)
+    settingZero = true
+    pcall(frame.SetAlpha, frame, 0)
+    settingZero = false
+end
+
+-- Hooks can't be removed, so this does nothing unless the frame is hidden right now.
+local function OnSetAlpha(frame, alpha)
+    if settingZero or hiddenAlpha[frame] == nil then return end
+    hiddenAlpha[frame] = alpha
+    ZeroAlpha(frame)
+end
+
+local function HideFrame(frame)
+    if not frame or Safe(frame.IsForbidden, frame) then return end
+    if hiddenAlpha[frame] == nil then hiddenAlpha[frame] = Safe(frame.GetAlpha, frame) or 1 end
+    if not hookedAlpha[frame] then
+        hookedAlpha[frame] = true
+        pcall(hooksecurefunc, frame, "SetAlpha", OnSetAlpha)
+    end
+    ZeroAlpha(frame)
+end
+
+local function UnhideFrame(frame)
+    local alpha = frame and hiddenAlpha[frame]
+    if alpha == nil then return end
+    hiddenAlpha[frame] = nil
+    pcall(frame.SetAlpha, frame, alpha)
+end
+
+local function PlateUnit(plate)
+    local frame = rawget(plate, "UnitFrame")
+    return rawget(plate, "namePlateUnitToken") or (frame and not (frame.IsForbidden and frame:IsForbidden())
+        and rawget(frame, "unit"))
+end
+
+local function IsFriendlyPlayer(unit)
+    return unit and Bool(UnitIsPlayer, unit) == true and Bool(UnitIsFriend, "player", unit) == true
+        and Bool(UnitIsUnit, unit, "player") ~= true
+end
+
+-- A friendly player's plate is left showing when it's only their name, which takes the place of
+-- the name over their head. The game's plate is names-only through the probe's setting;
+-- ForeverUI's only with its own "names only" choice, so a full ForeverUI plate is still hidden.
+local function HidePlate(plate)
+    if not plate or keepShown[plate] or Safe(plate.IsForbidden, plate) then return end
+    local unitFrame, fuiPlate = rawget(plate, "UnitFrame"), rawget(plate, "foreverPlate")
+    if IsFriendlyPlayer(PlateUnit(plate)) then
+        UnhideFrame(unitFrame)
+        if fuiPlate and not rawget(fuiPlate, "nameOnly") then HideFrame(fuiPlate) else UnhideFrame(fuiPlate) end
+        return
+    end
+    HideFrame(unitFrame)
+    HideFrame(fuiPlate)
+end
+
+hider:SetScript("OnEvent", function(_, _, unit)
+    HidePlate(Safe(C_NamePlate.GetNamePlateForUnit, unit))
+end)
+hider:SetScript("OnUpdate", function()
+    for _, plate in ipairs(Safe(C_NamePlate.GetNamePlates) or {}) do HidePlate(plate) end
+end)
+
+local function StartHiding()
+    wipe(keepShown)
+    for _, plate in ipairs(Safe(C_NamePlate.GetNamePlates) or {}) do keepShown[plate] = true end
+    hider:RegisterEvent("NAME_PLATE_UNIT_ADDED")
+    hider:Show()
+end
+
+local function StopHiding()
+    C_Timer.After(PROBE_UNHIDE_DELAY, function()
+        hider:UnregisterEvent("NAME_PLATE_UNIT_ADDED")
+        hider:Hide()
+        local wanted = hiddenAlpha
+        hiddenAlpha = {}
+        for frame, alpha in pairs(wanted) do pcall(frame.SetAlpha, frame, alpha) end
+        wipe(keepShown)
+    end)
+end
+
+local function CanBeSeen(frame)
+    if not frame or Safe(frame.IsForbidden, frame) then return false end
+    local alpha = Safe(frame.GetEffectiveAlpha, frame)
+    return Safe(frame.IsVisible, frame) and type(alpha) == "number" and not IsSecret(alpha) and alpha > 0
+end
+
+-- Plates the probe brought out that can still be seen, split into friendly players (meant to
+-- show, as names) and the rest (meant to be hidden: the hiding didn't hold for these).
+local function SeenDespiteHiding()
+    local names, others = 0, 0
+    for _, plate in ipairs(Safe(C_NamePlate.GetNamePlates) or {}) do
+        if not keepShown[plate]
+                and (CanBeSeen(rawget(plate, "UnitFrame")) or CanBeSeen(rawget(plate, "foreverPlate"))) then
+            if IsFriendlyPlayer(PlateUnit(plate)) then names = names + 1 else others = others + 1 end
+        end
+    end
+    return names, others
+end
+
+-- Whether ForeverUI is drawing the plates for this probe, and the choices that change what a
+-- friendly player's plate looks like.
+-- Who could have had a plate, to set the counts against: so a 0 reads as "nobody there" or
+-- "there, but missed". Group members "in sight" are close enough for the game to draw them
+-- (UnitIsVisible); friends and guildmates can only be placed by zone, from the friends list
+-- and guild roster. Anything the game won't say is left out.
+local function InThisZone(zone)
+    zone = PlainString(zone)
+    return zone ~= nil and (zone == Safe(GetRealZoneText) or zone == Safe(GetZoneText))
+end
+
+local function DescribeWhoIsAround()
+    local group, groupInSight, subgroupInSight = 0, 0, 0
+    local inRaid = Bool(IsInRaid) == true
+    local count = inRaid and (Safe(GetNumGroupMembers) or 0) or 4
+    for i = 1, count do
+        local unit = (inRaid and "raid" or "party") .. i
+        if Bool(UnitExists, unit) == true and Bool(UnitIsUnit, unit, "player") ~= true then
+            group = group + 1
+            if Bool(UnitIsVisible, unit) == true then groupInSight = groupInSight + 1 end
+        end
+    end
+    for i = 1, 4 do
+        if Bool(UnitIsVisible, "party" .. i) == true then subgroupInSight = subgroupInSight + 1 end
+    end
+
+    local guild, guildHere = 0, 0
+    if Bool(IsInGuild) == true then
+        local me = PlainString(Safe(UnitName, "player"))
+        for i = 1, Safe(GetNumGuildMembers) or 0 do
+            -- pcall rather than Safe: Safe only passes on five values, and online is the ninth.
+            local ok, name, _, _, _, _, zone, _, _, online = pcall(GetGuildRosterInfo, i)
+            name = ok and PlainString(name)
+            if name and not IsSecret(online) and online == true and name:match("^[^%-]+") ~= me then
+                guild = guild + 1
+                if InThisZone(zone) then guildHere = guildHere + 1 end
+            end
+        end
+    end
+
+    local friends, friendsHere = 0, 0
+    if C_FriendList and C_FriendList.GetNumFriends then
+        for i = 1, Safe(C_FriendList.GetNumFriends) or 0 do
+            local info = Safe(C_FriendList.GetFriendInfoByIndex, i)
+            if type(info) == "table" and info.connected == true and not IsSecret(info.connected) then
+                friends = friends + 1
+                if InThisZone(info.area) then friendsHere = friendsHere + 1 end
+            end
+        end
+    end
+    -- Battle.net friends playing this game, by their characters' zones.
+    if C_BattleNet and C_BattleNet.GetFriendAccountInfo and BNGetNumFriends then
+        for i = 1, Safe(BNGetNumFriends) or 0 do
+            local info = Safe(C_BattleNet.GetFriendAccountInfo, i)
+            local game = type(info) == "table" and type(info.gameAccountInfo) == "table" and info.gameAccountInfo
+            if game and game.isOnline == true and not IsSecret(game.isOnline)
+                    and PlainString(game.clientProgram) == (BNET_CLIENT_WOW or "WoW") then
+                friends = friends + 1
+                if InThisZone(game.areaName) then friendsHere = friendsHere + 1 end
+            end
+        end
+    end
+
+    return ("Group %d (%d in sight), Subgroup in sight %d, Guild %d online (%d in this zone), Friends %d online"
+        .. " in WoW (%d in this zone)"):format(group, groupInSight, subgroupInSight, guild, guildHere,
+        friends, friendsHere)
+end
+
+local function DescribeForeverUIPlates()
+    local fui = rawget(_G, "ForeverUI")
+    if type(fui) ~= "table" then return "not loaded" end
+    local isRunning = fui.ModuleRunning or fui.IsModuleEnabled
+    local okRun, running = pcall(isRunning or error, "Nameplates")
+    if not okRun then return "loaded, couldn't tell if its nameplates are on" end
+    if not running then return "loaded, nameplates off (the game draws them)" end
+    local modules = type(fui.db) == "table" and fui.db.modules
+    local settings = type(modules) == "table" and type(modules.Nameplates) == "table" and modules.Nameplates or {}
+    return ("drawing the nameplates; friendly players: %s, names only: %s"):format(
+        tostring(settings.showFriendly), tostring(settings.friendlyNameOnly))
+end
+
+-- One line per step: how many plates there are, how many are friendly players, how many of
+-- those have a readable screen position, and how many fall in each group.
+local function CountPlates(step)
+    local readable = Safe(C_NamePlate.GetNamePlates) or {}
+    local all = Safe(C_NamePlate.GetNamePlates, true) or readable
+    local friendly, positioned, secretPos, fuiShown = 0, 0, 0, 0
+    local groups, names = {}, {}
+    for _, plate in ipairs(readable) do
+        local unit = PlateUnit(plate)
+        if IsFriendlyPlayer(unit) then
+            friendly = friendly + 1
+            -- Reading where a plate is isn't needed to draw at it (anchoring to it works without
+            -- that, as ForeverUI does), but it says what the game allows.
+            local okPos, x, y = pcall(plate.GetCenter, plate)
+            if okPos and (IsSecret(x) or IsSecret(y) or (x and y)) then
+                if IsSecret(x) or IsSecret(y) then
+                    secretPos = secretPos + 1
+                else
+                    positioned = positioned + 1
+                end
+            end
+            -- Shown rather than visible: the probe hides the plates it brings out.
+            local fuiPlate = rawget(plate, "foreverPlate")
+            if fuiPlate and Safe(fuiPlate.IsShown, fuiPlate) then fuiShown = fuiShown + 1 end
+            local labels = {}
+            for _, info in ipairs(ns.RELATIONSHIPS) do
+                if RELATIONSHIP_TESTS[info.key](unit) then
+                    groups[info.key] = (groups[info.key] or 0) + 1
+                    labels[#labels + 1] = info.short
+                end
+            end
+            if #labels > 0 and #names < PROBE_NAMES then
+                local okName, name = pcall(UnitName, unit)
+                names[#names + 1] = (okName and PlainString(name) or "?") .. " (" .. table.concat(labels, ", ") .. ")"
+            end
+        end
+    end
+    local counts = {}
+    for _, info in ipairs(ns.RELATIONSHIPS) do
+        counts[#counts + 1] = info.short .. " " .. (groups[info.key] or 0)
+    end
+    local lines = {
+        ("%s: %d plates (%d protected), %d friendly players (position readable %d, secret %d), %d drawn by ForeverUI")
+            :format(step, #all, #all - #readable, friendly, positioned, secretPos, fuiShown),
+        "    by group: " .. table.concat(counts, ", "),
+    }
+    if hider:IsShown() then
+        lines[#lines + 1] = ("    extra plates showing: %d friendly players (meant to, as names), %d others (meant to be hidden)")
+            :format(SeenDespiteHiding())
+    end
+    if #names > 0 then lines[#lines + 1] = "    " .. table.concat(names, "; ") end
+    return lines
+end
+
+-- showResults (/noh probe -r): open the results window when it finishes.
+function ns.Probe(showResults)
+    if probing or hider:IsShown() then
+        print(PREFIX .. "a probe is already running.")
+        return
+    end
+    if InCombatLockdown() then
+        print(PREFIX .. "the game won't change nameplate settings in combat. Try again out of combat.")
+        return
+    end
+    if not ns.RestoreProbeSettings() then
+        print(PREFIX .. "|cffff6666couldn't put back the settings from the last probe.|r Try again in a moment.")
+        return
+    end
+
+    local original = {}
+    for _, cvar in ipairs(PROBE_CVARS) do original[cvar] = ReadCVar(cvar) end
+    local _, instanceType = IsInInstance()
+    local subgroup = 0
+    for i = 1, 4 do
+        if Bool(UnitExists, "party" .. i) == true then subgroup = subgroup + 1 end
+    end
+    local lines = {
+        date("%Y-%m-%d %H:%M:%S"),
+        ("where: %s (%s), resting: %s; group: %d others (%d in your subgroup), raid: %s"):format(
+            tostring(Safe(GetZoneText) or "?"), tostring(instanceType), tostring(Bool(IsResting)),
+            math.max((Safe(GetNumGroupMembers) or 0) - 1, 0), subgroup, tostring(Bool(IsInRaid))),
+        ("settings: Always Show Nameplates %s, friendly players as names %s"):format(
+            tostring(original.nameplateShowAll), tostring(original.nameplateShowOnlyNameForFriendlyPlayerUnits)),
+    }
+    -- nameplateShowFriends doesn't exist on this client (it read as nil on 2026-12-17) and the
+    -- client won't list its settings, so these are read by name: which exist, and their values.
+    -- The alpha ones matter because setting them to 0 might hide new plates from their very
+    -- first frame, which hiding them after they appear can't.
+    local found, missing = {}, {}
+    for _, cvar in ipairs(PROBE_LOOKUPS) do
+        local value = ReadCVar(cvar)
+        if value then found[#found + 1] = cvar .. " " .. value else missing[#missing + 1] = cvar end
+    end
+    lines[#lines + 1] = "ForeverUI: " .. DescribeForeverUIPlates()
+    lines[#lines + 1] = "around you: " .. DescribeWhoIsAround()
+    lines[#lines + 1] = "settings found: " .. (#found > 0 and table.concat(found, ", ") or "none")
+    lines[#lines + 1] = "settings missing: " .. (#missing > 0 and table.concat(missing, ", ") or "none")
+    for _, line in ipairs(CountPlates("as you play")) do lines[#lines + 1] = line end
+
+    -- One step: everyone gets a plate, and friendly players' plates are just their names. Run 2
+    -- hid every new plate, and the names of everyone nearby vanished with them (a unit with a plate
+    -- has no separate name over its head). Names-only plates should look like the usual names,
+    -- so only the other plates are hidden.
+    local steps = {}
+    if original.nameplateShowAll ~= "1" or original.nameplateShowOnlyNameForFriendlyPlayerUnits ~= "1" then
+        steps[#steps + 1] = { label = "Always Show Nameplates on, friendly players as names",
+            set = { nameplateShowAll = "1", nameplateShowOnlyNameForFriendlyPlayerUnits = "1" } }
+    end
+    if #steps == 0 then
+        lines[#lines + 1] = "both settings are already on, so there was nothing to switch."
+    end
+
+    -- Saved before anything changes, so it can always be undone.
+    db.probeRestore = {}
+    for _, step in ipairs(steps) do
+        for cvar in pairs(step.set) do db.probeRestore[cvar] = original[cvar] end
+    end
+
+    local function Finish(stopped)
+        if stopped then lines[#lines + 1] = "stopped early: " .. stopped end
+        local restored = ns.RestoreProbeSettings()
+        StopHiding()
+        lines[#lines + 1] = restored and "settings put back."
+            or "|cffff6666settings not put back yet|r (in combat?); NOH will do it as soon as it can."
+        probing = false
+        db.probeResult = lines
+        -- Just the outcome in chat; the full results are for reading from disk.
+        local outcome = stopped and "|cffff6666probe stopped early|r (" .. stopped .. ")"
+            or "|cff66ff66probe finished|r"
+        print(PREFIX .. outcome .. (restored and "" or ", settings not put back yet")
+            .. ". /noh results shows them; /reload writes them to disk.")
+        if showResults and ns.ShowResults then ns.ShowResults() end
+    end
+
+    local function RunStep(index)
+        local step = steps[index]
+        if not step then return Finish() end
+        if InCombatLockdown() then return Finish("combat started") end
+        for cvar, value in pairs(step.set) do
+            if not WriteCVar(cvar, value) then
+                lines[#lines + 1] = step.label .. ": the game didn't accept " .. cvar .. " = " .. value
+            end
+        end
+        C_Timer.After(PROBE_WAIT, function()
+            if InCombatLockdown() then return Finish("combat started") end
+            -- An error here must still put the settings back.
+            local ok, err = pcall(function()
+                -- ForeverUI also writes nameplateShowFriends; see whether anything switched it back.
+                for cvar, value in pairs(step.set) do
+                    local now = ReadCVar(cvar)
+                    if now ~= value then
+                        lines[#lines + 1] = ("%s: %s went back to %s"):format(step.label, cvar, tostring(now))
+                    end
+                end
+                for _, line in ipairs(CountPlates(step.label)) do lines[#lines + 1] = line end
+            end)
+            if not ok then return Finish("error: " .. tostring(err)) end
+            RunStep(index + 1)
+        end)
+    end
+
+    probing = true
+    StartHiding()
+    RunStep(1)
 end

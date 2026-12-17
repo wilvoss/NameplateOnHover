@@ -12,6 +12,14 @@ It draws its own plate instead of revealing the game's. The game only makes name
 - If ForeverUI's drawing ever fails (for example after a ForeverUI update), the Blizzard style is used instead.
 - **If ForeverUI shows tooltips at the cursor**, the tooltip for units in the world is hidden while Nameplate on Hover is on, so it doesn't cover the plate. Tooltips for unit frames, items and spells are unchanged.
 
+## The 40-nameplate cap
+
+The game draws nameplates for at most 40 units, and add-ons can't choose which. With **Always Show Nameplates** on, those 40 fill up quickly in a busy place. The unit you want often isn't one of them. You can even click a unit to target it, move the mouse away, and find it still has no nameplate.
+
+With **Always Show Nameplates** off (Options → Nameplates), the game only draws the nameplates you ask for, such as your target's, so it never reaches the cap. Click a unit and its nameplate always appears. Nameplate on Hover covers everything else: hover over any unit to see its plate without targeting it.
+
+Either setting works with the add-on; which you use is up to you.
+
 ## Install
 
 Copy the `NameplateOnHover` folder into:
@@ -45,7 +53,7 @@ World of Warcraft\_forever_\Interface\AddOns\
 
 ## Group line
 
-A line under the plate names the groups the unit is in, such as `Friend, Guild` (from Friend, Guild, Group, Subgroup; only the ones that apply, and Subgroup only in a raid, where it replaces Group for your own five). Players from the other faction get their faction's name (`Alliance` or `Horde`) in red, whether or not you can attack them. It has no brackets and its own colour, so it isn't mistaken for a pet's owner or an NPC title.
+A line under the plate names the groups the unit is in, such as `Friend, Guild` (from Friend, Guild, Group, Subgroup; only the ones that apply, and Subgroup only in a raid, where it replaces Group for your own five). Players from the other faction get their faction's name (`Alliance` or `Horde`), red when they're PvP and yellow otherwise, like their name. It has no brackets and its own colour, so it isn't mistaken for a pet's owner or an NPC title.
 
 ## Notes
 

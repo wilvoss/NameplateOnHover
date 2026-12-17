@@ -354,9 +354,34 @@ local function HasShownPlate(unit)
     return IsVisibleFrame(frame) and not GameNameOnly(unit)
 end
 
+-- After the mouse leaves a unit frame (the target frame, its buffs, a raid frame), the game
+-- keeps that frame's unit as mouseover for a moment, so crossing the gap between two pieces of
+-- the interface looks like hovering the unit in the world and the plate flashes. A mouseover
+-- picked up over the interface is ignored until the game names a new one (UPDATE_MOUSEOVER_UNIT)
+-- or the mouse has stayed on the world for STALE_MOUSEOVER_TIME.
+local STALE_MOUSEOVER_TIME = 0.25
+local mouseoverFromUI, worldSince = false, nil
+
+local function MouseoverInWorld()
+    if Bool(UnitExists, "mouseover") ~= true then
+        mouseoverFromUI = false
+        return false
+    end
+    if not MouseOverWorld() then
+        mouseoverFromUI, worldSince = true, nil
+        return false
+    end
+    if mouseoverFromUI then
+        worldSince = worldSince or GetTime()
+        if GetTime() - worldSince < STALE_MOUSEOVER_TIME then return false end
+        mouseoverFromUI = false
+    end
+    return true
+end
+
 local function ShouldShow()
-    if not db.enabled or not IsModifierHeld() or Bool(UnitExists, "mouseover") ~= true
-        or not MouseOverWorld() or HasShownPlate("mouseover") then
+    local inWorld = MouseoverInWorld()
+    if not db.enabled or not IsModifierHeld() or not inWorld or HasShownPlate("mouseover") then
         return false
     end
     -- In an "Always Ignored" place: nothing shows, unless people are set to win there.
@@ -541,6 +566,7 @@ events:SetScript("OnEvent", function(_, event, arg1)
             print(PREFIX .. "|cffff6666Failed to load v" .. ns.VERSION .. ":|r " .. tostring(err))
         end
     else
+        if event == "UPDATE_MOUSEOVER_UNIT" then mouseoverFromUI = false end
         ns.Refresh()
     end
 end)

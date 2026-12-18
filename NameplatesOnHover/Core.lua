@@ -311,13 +311,32 @@ local function FactionColorCode(unit)
     return "|cffffff00"
 end
 
+-- /noh glow: every plate on screen sparkles as your target would, in the settings page preview's
+-- colours, and carries those groups' line, to try the look out. Not saved.
+local testSparkle = false
+
 -- The groups this unit is in, as a short list for under the plate ("Friend, Guild"), or nil.
 -- Every group that applies is named, ticked under Groups or not. A player from the
 -- other faction gets their faction's name, red or yellow like their name.
+-- Under /noh glow it names the preview's groups instead, true or not (ns.PreviewGroups).
+-- A group whose glow is on (ticked, sparkle on) is named in its glow colour; the rest, and the
+-- commas, keep the label's own soft blue.
+local function GlowName(info)
+    local color = info.sparkle
+    if color and db and db.relationships[info.key] and db.sparkles[info.key] then
+        return ("|cff%02x%02x%02x%s|r"):format(color[1] * 255, color[2] * 255, color[3] * 255, info.short)
+    end
+    return info.short
+end
+
 function ns.GroupLabels(unit)
     local names = {}
-    for _, info in ipairs(ns.RELATIONSHIPS) do
-        if RELATIONSHIP_TESTS[info.key](unit) then names[#names + 1] = info.short end
+    if testSparkle then
+        for _, info in ipairs(ns.PreviewGroups()) do names[#names + 1] = GlowName(info) end
+    else
+        for _, info in ipairs(ns.RELATIONSHIPS) do
+            if RELATIONSHIP_TESTS[info.key](unit) then names[#names + 1] = GlowName(info) end
+        end
     end
     local faction = OtherFaction(unit)
     if faction then names[#names + 1] = FactionColorCode(unit) .. faction .. "|r" end
@@ -366,24 +385,26 @@ end
 -- isMember: optional test (group key) to use in place of the usual ones; the tracker passes one,
 -- because the Party Members test (UnitIsUnit with party1-4) doesn't work on a plate's unit.
 
--- /noh glow: every plate on screen sparkles as your target would, in the settings page preview's
--- colours, to try the look out. Not saved.
-local testSparkle = false
-
 -- The colours the settings page's previews (and /noh glow) sparkle in, as a list, or nil (no
 -- sparkle): the groups that are ticked and have their sparkle on, in the order the sparkles were
 -- switched on (as a plate in all of them would show).
-function ns.PreviewSparkleColors()
-    local colors = {}
+function ns.PreviewGroups()
+    local groups = {}
     if db then
         if type(db.sparkleOrder) ~= "table" then TidySparkleOrder() end
         for _, key in ipairs(db.sparkleOrder) do
             local info = RELATIONSHIP_BY_KEY[key]
             if info and info.sparkle and db.relationships[key] and db.sparkles[key] then
-                colors[#colors + 1] = info.sparkle
+                groups[#groups + 1] = info
             end
         end
     end
+    return groups
+end
+
+function ns.PreviewSparkleColors()
+    local colors = {}
+    for _, info in ipairs(ns.PreviewGroups()) do colors[#colors + 1] = info.sparkle end
     return #colors > 0 and colors or nil
 end
 
@@ -501,13 +522,53 @@ end
 -- Updating
 ---------------------------------------------------------------------------
 
+-- Group labels under game plates. The tracker gives one to every plate Groups reveals
+-- (revealLabels, kept by Decide below). Hovering someone whose plate is already on screen but
+-- not revealed by Groups (your target) gives theirs one too (hoverLabelPlate), since NOH then
+-- draws no plate of its own: on the same terms as NOH's own plate.
+local revealLabels = {}    -- plate -> true while the tracker labels it
+local hoverLabelPlate
+local sparkles             -- plate -> its sparkle (set up with the sparkles below)
+
+-- How much further down a plate's label goes to stay clear of its glow: an isolating look's
+-- reach (ns.IsolatePush) while the plate has a sparkle, else 0.
+local function GlowPush(plate)
+    local sparkle = sparkles and sparkles[plate]
+    if not sparkle then return 0 end
+    return ns.IsolatePush(nil, sparkle.nohPad)
+end
+
+local function GameLabelWanted()
+    if not db.enabled or not IsModifierHeld() or not MouseoverInWorld() or not IsActive() then return false end
+    if not HasShownPlate("mouseover") then return false end
+    return TypeEnabled("mouseover") or PersonEnabled("mouseover")
+end
+
+local function RefreshHoverLabel(wanted)
+    local plate, text
+    if wanted then
+        text = ns.GroupLabels("mouseover")
+        local ok, found = pcall(C_NamePlate.GetNamePlateForUnit, "mouseover")
+        plate = text and ok and found or nil
+    end
+    if hoverLabelPlate and hoverLabelPlate ~= plate and not revealLabels[hoverLabelPlate] then
+        ns.Card.HideGameLabel(hoverLabelPlate)
+    end
+    hoverLabelPlate = nil
+    if plate and not revealLabels[plate] and ns.Card.ShowGameLabel(plate, text, GlowPush(plate)) then
+        hoverLabelPlate = plate
+    end
+end
+
 function ns.Refresh()
     if not db then return end
-    if ShouldShow() then
+    local show = ShouldShow()
+    if show then
         ns.Card.ShowFor("mouseover")
     else
         ns.Card.Hide()
     end
+    RefreshHoverLabel(not show and GameLabelWanted())
     NoteHoveredGroups()
 end
 
@@ -1395,7 +1456,8 @@ end
 
 -- Sparkles round revealed plates (ns.NewSparkle is in Card.lua). Like the names, their own
 -- frames anchored to the plate (see SparkleRegion for what they go round).
-local sparkles, spareSparkles = {}, {}
+sparkles = {} -- declared with the group labels above
+local spareSparkles = {}
 
 local function ReleaseSparkle(plate)
     local sparkle = sparkles[plate]
@@ -1529,12 +1591,14 @@ local function ShowSparkle(plate, colors, pad)
         sparkle = table.remove(spareSparkles)
         if not sparkle then
             sparkle = ns.NewSparkle(UIParent)
+            sparkle.density = "follow" -- the hover glow's spacing, as many sparks as fit (Card.lua)
             sparkle:SetFrameStrata("BACKGROUND")
         end
         sparkles[plate] = sparkle
     end
     local bar = PlateHealthBar(plate)
     sparkle:Cover(SparkleRegion(plate, sparkle), colors, pad, bar)
+    sparkle.nohPad = pad -- for GlowPush
     LayerSparkle(sparkle, plate, bar)
     -- An isolating glow pushes a ForeverUI plate's cast bar and title out of its way. (The game's
     -- own plates' parts are Blizzard frames: moving them would taint, so the glow wraps them.)
@@ -1588,25 +1652,51 @@ local function IsMember(key, plate, unit, now)
     return RELATIONSHIP_TESTS[key](unit)
 end
 
-local function LookFor(plate, unit, now)
-    if plate == now.target or plate == now.self or not unit then return "shown" end
-    if now.inCombat and Bool(UnitCanAttack, "player", unit) == true then return "shown" end
-    if IsFriendlyPlayer(unit) then
-        for _, info in ipairs(ns.RELATIONSHIPS) do
-            -- With Always Show off, the member you're hovering keeps NOH's plate at the cursor, as usual.
-            if now.revealing[info.key] and (RevealMode(info.key) == "always" or plate ~= now.hovered)
-                    and IsMember(info.key, plate, unit, now) then
-                return "shown"
-            end
+-- Groups shows this plate: its unit is a member of a group being revealed.
+local function RevealedByGroup(plate, unit, now)
+    if not unit or plate == now.self or not IsFriendlyPlayer(unit) then return false end
+    for _, info in ipairs(ns.RELATIONSHIPS) do
+        -- With Always Show off, the member you're hovering keeps NOH's plate at the cursor, as usual.
+        if now.revealing[info.key] and (RevealMode(info.key) == "always" or plate ~= now.hovered)
+                and IsMember(info.key, plate, unit, now) then
+            return true
         end
     end
+    return false
+end
+
+local function LookFor(plate, unit, now, revealed)
+    if plate == now.target or plate == now.self or not unit then return "shown" end
+    if now.inCombat and Bool(UnitCanAttack, "player", unit) == true then return "shown" end
+    if revealed then return "shown" end
     return NameWanted(unit) and "name" or "hidden"
+end
+
+-- A revealed plate always carries its group line; any other loses the one the tracker gave it
+-- (unless it's the hovered plate's, which ns.Refresh looks after).
+local function DecideLabel(plate, unit, revealed)
+    if revealed and ns.Card.ShowGameLabel(plate, ns.GroupLabels(unit), GlowPush(plate)) then
+        revealLabels[plate] = true
+        return
+    end
+    if revealLabels[plate] then
+        revealLabels[plate] = nil
+        if plate ~= hoverLabelPlate then ns.Card.HideGameLabel(plate) end
+    end
+end
+
+local function ReleaseRevealLabel(plate)
+    if not revealLabels[plate] then return end
+    revealLabels[plate] = nil
+    if plate == hoverLabelPlate then hoverLabelPlate = nil end
+    ns.Card.HideGameLabel(plate)
 end
 
 local function Decide(plate, now)
     if not plate or Safe(plate.IsForbidden, plate) then return end
     local unit = PlateUnit(plate)
-    local look = LookFor(plate, unit, now)
+    local revealed = RevealedByGroup(plate, unit, now)
+    local look = LookFor(plate, unit, now, revealed)
     SetLook(plate, look, unit)
     -- Plates NOH reveals sparkle, and so does your target's; never your own (with /noh glow,
     -- every shown plate does, as your target would).
@@ -1618,6 +1708,9 @@ local function Decide(plate, now)
     else
         ReleaseSparkle(plate)
     end
+    -- After the sparkle, so the label knows how far to clear it. Under /noh glow, every shown
+    -- plate carries the preview's line, as it sparkles.
+    DecideLabel(plate, unit, revealed or (testSparkle and look == "shown"))
 end
 
 local function DecideAll()
@@ -1630,6 +1723,32 @@ local function DecideAll()
     for plate in pairs(sparkles) do
         if not Safe(plate.IsShown, plate) or not PlateUnit(plate) then ReleaseSparkle(plate) end
     end
+    for plate in pairs(revealLabels) do
+        if not Safe(plate.IsShown, plate) or not PlateUnit(plate) then ReleaseRevealLabel(plate) end
+    end
+end
+
+-- Group lines while the tracker isn't running. With Groups wanting plates but the game already
+-- set to draw every plate (StartTracking then has nothing to do), the members' plates are on
+-- screen anyway and get their line here; otherwise every tracker line goes. Under /noh glow
+-- every plate on screen gets the preview's line, as it sparkles.
+local function LabelsWithoutTracker(wanted)
+    local onScreen = {}
+    if wanted or testSparkle then
+        local now = Situation()
+        for _, plate in ipairs(Safe(C_NamePlate.GetNamePlates) or {}) do
+            if not Safe(plate.IsForbidden, plate) then
+                local unit = PlateUnit(plate)
+                if unit then
+                    onScreen[plate] = true
+                    DecideLabel(plate, unit, testSparkle or RevealedByGroup(plate, unit, now))
+                end
+            end
+        end
+    end
+    for plate in pairs(revealLabels) do
+        if not onScreen[plate] then ReleaseRevealLabel(plate) end
+    end
 end
 
 tracker:SetScript("OnEvent", function(_, event, unit)
@@ -1641,6 +1760,7 @@ tracker:SetScript("OnEvent", function(_, event, unit)
         -- Stays hidden: the game hands the plate to someone else next, and NOH decides then.
         ReleaseLabel(plate)
         ReleaseSparkle(plate)
+        ReleaseRevealLabel(plate)
     end
 end)
 -- Every frame: owners set alpha too (ForeverUI fades plates, or builds its plate a moment after
@@ -1704,6 +1824,7 @@ local function StopTracking()
         end
         wipe(looks)
         for plate in pairs(labels) do ReleaseLabel(plate) end
+        for plate in pairs(revealLabels) do ReleaseRevealLabel(plate) end
         for plate in pairs(sparkles) do ReleaseSparkle(plate) end
     end)
 end
@@ -1762,4 +1883,5 @@ driver:SetScript("OnUpdate", function(_, elapsed)
     else
         TargetSparkle()
     end
+    if not tracking then LabelsWithoutTracker(wanted) end
 end)

@@ -138,7 +138,21 @@ ns.SPARKLE_STYLES = {
     { key = "collapse", label = "Collapse", ping = true, reverse = true, isolate = true },
     { key = "fire", label = "Fire", fire = true },
     { key = "flames", label = "Flames", flames = true },
+    -- A light sweeping side to side just above the plate, with a fading trail (see RiderUpdate).
+    { key = "rider", label = "Rider", rider = true },
 }
+
+-- Rider: one light running back and forth along a faint track just above the plate, easing into
+-- each end like a pendulum, its trail bunching up as it turns. Each sweep takes the next colour.
+local RIDER_GAP = 3          -- px between the plate's top and the light's bottom (more round your target)
+local RIDER_WIDTH = 18       -- px, the light's glow across
+local RIDER_HEIGHT = 7       -- px, and up and down
+local RIDER_CORE = 0.45      -- its bright centre's size, as a share of the glow
+local RIDER_TRAIL = 12       -- copies behind it
+local RIDER_TRAIL_STEP = 0.012 -- share of a there-and-back between copies
+local RIDER_SPEED = 0.2      -- a there-and-back takes this share of the sparks' lap time
+local RIDER_TRACK_ALPHA = 0.18 -- the faint line it runs along, at its brightest
+local RIDER_TRACK_FADE = 0.3   -- share of the line at each end that fades out to nothing
 local STYLE_BY_KEY = {}
 for _, style in ipairs(ns.SPARKLE_STYLES) do STYLE_BY_KEY[style.key] = style end
 ns.DEFAULT_SPARKLE_STYLE = "dots"
@@ -370,6 +384,195 @@ local function FlamesUpdate(self, elapsed)
     end
 end
 
+-- Marching sparks keep the hover glow's spacing on every plate. The cursor plate's ring (density
+-- "lead") has the look's usual count and notes the gap between its sparks, in screen pixels, for
+-- each look; the rings round game plates (density "follow": your target's, revealed plates) take
+-- as many sparks as fit their own size at that gap, so a bigger plate gets more sparks of the
+-- same size, not wider gaps. Until the first hover there's no gap to copy, and they keep the
+-- usual count. The settings page's previews always keep it.
+local hoverSpacing = {}       -- look key -> px between sparks on the cursor plate
+local SPARK_MAX = 160         -- sparks a following ring may grow to
+local SPARK_HYSTERESIS = 0.75 -- in colour sets: how far off the count must be before it changes
+
+-- Shows count sparks spread evenly round the ring, the colours (self.colors) taking turns; hides
+-- the rest. Makes more sparks if the ring has too few.
+local function LaySparks(self, count)
+    local colors = self.colors or {}
+    local n = math.max(1, #colors)
+    for i = #self.sparks + 1, count do
+        local spark = self:CreateTexture(nil, "OVERLAY")
+        spark:SetBlendMode("ADD")
+        spark.phase = math.random() * 2 * math.pi
+        local style = self.style
+        if style and style.texture then
+            spark:SetTexture(style.texture)
+            local size = style.sizes[(i - 1) % #style.sizes + 1]
+            spark:SetSize(size, size)
+        end
+        self.sparks[i] = spark
+    end
+    wipe(self.active)
+    for i, spark in ipairs(self.sparks) do
+        if i <= count and colors[1] then
+            local color = colors[(i - 1) % n + 1]
+            spark.offset = (i - 1) / count
+            spark:SetVertexColor(color[1], color[2], color[3])
+            spark:Show()
+            self.active[#self.active + 1] = spark
+        else
+            spark:Hide()
+        end
+    end
+end
+
+-- The ring's size in screen pixels round its edge, or nil.
+local function RingPerimeter(self, width, height)
+    local ok, scale = pcall(self.GetEffectiveScale, self)
+    scale = ok and PlainNumber(scale)
+    if not scale then return nil end
+    return 2 * (width + height) * scale
+end
+
+local function MatchSpacing(self, width, height)
+    local key = self.style and self.style.key
+    if not key or not self.density then return end
+    local perimeter = RingPerimeter(self, width, height)
+    if not perimeter or perimeter <= 0 then return end
+    local current = #self.active
+    if self.density == "lead" then
+        if current > 0 then hoverSpacing[key] = perimeter / current end
+        return
+    end
+    local spacing = hoverSpacing[key]
+    if not spacing or spacing <= 0 then return end
+    local n = math.max(1, self.colors and #self.colors or 1)
+    local exact = perimeter / spacing
+    if current > 0 and math.abs(exact - current) < n * SPARK_HYSTERESIS then return end
+    local want = math.min(SPARK_MAX, math.max(n, math.floor(exact + 0.5)))
+    want = math.max(n, want - want % n)
+    if want ~= current then LaySparks(self, want) end
+end
+
+-- Rider's track, light and trail, made on first use.
+local function RiderParts(self)
+    if self.rider then return self.rider end
+    local rider = { trail = {}, track = {} }
+    -- The track in three pieces: fading in at the left end, solid, fading out at the right.
+    for i = 1, 3 do
+        local piece = self:CreateTexture(nil, "OVERLAY", nil, 0)
+        piece:SetTexture("Interface\\Buttons\\WHITE8X8")
+        piece:SetBlendMode("ADD")
+        rider.track[i] = piece
+    end
+    for k = 1, RIDER_TRAIL + 1 do
+        local part = self:CreateTexture(nil, "OVERLAY", nil, k == 1 and 2 or 1)
+        part:SetTexture(FIRE_TEXTURE)
+        part:SetBlendMode("ADD")
+        rider.trail[k] = part
+    end
+    rider.core = self:CreateTexture(nil, "OVERLAY", nil, 3)
+    rider.core:SetTexture(FIRE_TEXTURE)
+    rider.core:SetBlendMode("ADD")
+    self.rider = rider
+    return rider
+end
+
+local function ShowRider(self, shown)
+    if not shown and not self.rider then return end
+    local rider = RiderParts(self)
+    for _, piece in ipairs(rider.track) do piece:SetShown(shown) end
+    rider.core:SetShown(shown)
+    for _, part in ipairs(rider.trail) do part:SetShown(shown) end
+end
+
+-- The track takes the light's colour of the moment, fading out at both ends.
+local function PaintTrack(rider, r, g, b)
+    local left, middle, right = rider.track[1], rider.track[2], rider.track[3]
+    middle:SetVertexColor(r, g, b, RIDER_TRACK_ALPHA)
+    local clear = CreateColor(r, g, b, 0)
+    local solid = CreateColor(r, g, b, RIDER_TRACK_ALPHA)
+    -- No gradients in this client: the ends just stay solid.
+    if not pcall(left.SetGradient, left, "HORIZONTAL", clear, solid) then
+        left:SetVertexColor(r, g, b, RIDER_TRACK_ALPHA)
+    end
+    if not pcall(right.SetGradient, right, "HORIZONTAL", solid, clear) then
+        right:SetVertexColor(r, g, b, RIDER_TRACK_ALPHA)
+    end
+end
+
+-- Where the light is along the track (0 left, 1 right) at a point in its there-and-back (t),
+-- slowing into each end.
+local function RiderPosition(t)
+    return (1 - math.cos(2 * math.pi * (t % 1))) / 2
+end
+
+-- The light's colour at a moment, counted in sweeps (one end to the other) since it started.
+-- Each sweep has its colour, the colours taking turns; round each turn it blends smoothly from
+-- one into the next over RIDER_BLEND of a sweep, centred on the turn, so it changes as it slows
+-- and turns. Each copy in the trail takes the colour of its own moment, so the old colour trails
+-- behind the new one.
+local RIDER_BLEND = 0.5
+local function RiderColor(colors, sweeps)
+    local n = #colors
+    local function At(i) return colors[i % n + 1] end
+    if n == 1 then return colors[1][1], colors[1][2], colors[1][3] end
+    local turn = math.floor(sweeps + 0.5) -- the nearest turn
+    local d = sweeps - turn
+    if math.abs(d) >= RIDER_BLEND / 2 then
+        local c = At(math.floor(sweeps))
+        return c[1], c[2], c[3]
+    end
+    local t = (d + RIDER_BLEND / 2) / RIDER_BLEND
+    t = t * t * (3 - 2 * t) -- eased in and out
+    local a, b = At(turn - 1), At(turn)
+    return a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, a[3] + (b[3] - a[3]) * t
+end
+
+local function RiderUpdate(self, elapsed)
+    -- Counted in sweeps, two to a there-and-back, so the colour knows which sweep it's in; the
+    -- position only needs where in the there-and-back it is.
+    self.riderSweeps = ((self.riderSweeps or self.lap * 2)
+        + 2 * elapsed / (Period(self.style.key) * RIDER_SPEED)) % 1e6
+    self.lap = (self.riderSweeps / 2) % 1
+    local ok, width, height = pcall(self.GetSize, self)
+    width, height = ok and PlainNumber(width), ok and PlainNumber(height)
+    local colors = self.colors
+    if not width or not height or not colors or not colors[1] then return end
+    local rider = RiderParts(self)
+    -- The frame covers the plate plus pad all round; the track runs along the plate's top, a
+    -- little above it (further round your target, clear of its selection border).
+    local pad = self.pad or SPARK_PAD
+    local left, run = pad, math.max(0, width - 2 * pad)
+    local y = height - pad + RIDER_GAP + (pad - SPARK_PAD) + RIDER_HEIGHT / 2
+    local fade = math.max(1, run * RIDER_TRACK_FADE)
+    local solid = math.max(1, run - 2 * fade)
+    local x = left
+    for i, piece in ipairs(rider.track) do
+        local length = i == 2 and solid or fade
+        piece:ClearAllPoints()
+        piece:SetPoint("LEFT", self, "BOTTOMLEFT", x, y)
+        piece:SetSize(length, 1)
+        x = x + length
+    end
+    for k, part in ipairs(rider.trail) do
+        local back = (k - 1) * RIDER_TRAIL_STEP -- in there-and-backs
+        local x = left + run * RiderPosition(self.lap - back)
+        local fade = (1 - (k - 1) / (RIDER_TRAIL + 1)) ^ 1.5
+        local r, g, b = RiderColor(colors, self.riderSweeps - 2 * back)
+        part:SetVertexColor(r, g, b)
+        part:SetSize(RIDER_WIDTH * (0.5 + 0.5 * fade), RIDER_HEIGHT * (0.6 + 0.4 * fade))
+        part:SetPoint("CENTER", self, "BOTTOMLEFT", x, y)
+        part:SetAlpha(fade)
+        if k == 1 then
+            PaintTrack(rider, r, g, b)
+            -- The centre: the colour, most of the way to white.
+            rider.core:SetVertexColor(0.6 + 0.4 * r, 0.6 + 0.4 * g, 0.6 + 0.4 * b)
+            rider.core:SetSize(RIDER_WIDTH * RIDER_CORE, RIDER_HEIGHT * RIDER_CORE)
+            rider.core:SetPoint("CENTER", self, "BOTTOMLEFT", x, y)
+        end
+    end
+end
+
 local function SparkleUpdate(self, elapsed)
     self.clock = self.clock + elapsed
     -- The Intensity slider, read each frame so moving it shows at once; alphaScale: the settings
@@ -377,6 +580,7 @@ local function SparkleUpdate(self, elapsed)
     self:SetAlpha(Intensity(self.style and self.style.key) * (self.alphaScale or 1))
     if self.style.fire then return FireUpdate(self, elapsed) end
     if self.style.flames then return FlamesUpdate(self, elapsed) end
+    if self.style.rider then return RiderUpdate(self, elapsed) end
     if self.style.ping then
         -- Each wave grows from the edge outwards and fades, then starts again at the edge.
         self.lap = (self.lap + elapsed / (Period(self.style.key) * PING_SPEED * PING_CYCLE)) % 1
@@ -405,6 +609,7 @@ local function SparkleUpdate(self, elapsed)
     local ok, width, height = pcall(self.GetSize, self)
     width, height = ok and PlainNumber(width), ok and PlainNumber(height)
     if not width or not height then return end
+    MatchSpacing(self, width, height)
     for _, spark in ipairs(self.active) do
         local x, y = PlaceOnEdge(width, height, spark.offset + self.lap)
         spark:SetPoint("CENTER", self, "BOTTOMLEFT", x, y)
@@ -422,7 +627,7 @@ local function ApplyStyle(self)
     local style = STYLE_BY_KEY[key] or STYLE_BY_KEY[ns.DEFAULT_SPARKLE_STYLE]
     if self.style == style then return end
     self.style = style
-    if style.ping or style.fire or style.flames then return end
+    if style.ping or style.fire or style.flames or style.rider then return end
     for i, spark in ipairs(self.sparks) do
         spark:SetTexture(style.texture)
         local size = style.sizes[(i - 1) % #style.sizes + 1]
@@ -518,7 +723,7 @@ local function SparkleCover(self, region, colors, pad, bar)
     self:SetPoint("TOPLEFT", region, "TOPLEFT", -pad, pad)
     self:SetPoint("BOTTOMRIGHT", region, "BOTTOMRIGHT", pad, -pad)
     local n = math.max(1, #colors)
-    local ping, fire, flames = self.style.ping, self.style.fire, self.style.flames
+    local ping, fire, flames, rider = self.style.ping, self.style.fire, self.style.flames, self.style.rider
     local sparkCount = math.min(SPARK_COUNT, self.style.count or SPARK_COUNT)
     local count = ping and PING_WAVES or sparkCount - sparkCount % n
     -- A different set of colours from last time (a sparkle switched on or off): every wave is
@@ -529,19 +734,15 @@ local function SparkleCover(self, region, colors, pad, bar)
         changed = self.colors[i] ~= colors[i]
     end
     if changed then self.colors, self.colorTurn = { unpack(colors) }, 0 end
-    wipe(self.active)
     wipe(self.activeWaves)
-    for i, spark in ipairs(self.sparks) do
-        if not ping and not fire and not flames and i <= count then
-            local color = colors[(i - 1) % n + 1]
-            spark.offset = (i - 1) / count
-            spark:SetVertexColor(color[1], color[2], color[3])
-            spark:Show()
-            self.active[#self.active + 1] = spark
-        else
-            spark:Hide()
-        end
+    -- A ring that follows the hover glow's spacing keeps the count it has (SparkleUpdate sets it
+    -- from its size), unless the colours changed and it no longer shares out evenly.
+    if not ping and not fire and not flames and self.density == "follow" and #self.active > 0
+            and #self.active % n == 0 then
+        count = #self.active
     end
+    LaySparks(self, (ping or fire or flames or rider) and 0 or count)
+    ShowRider(self, rider and true or false)
     local fresh = {} -- new waves, still to be coloured
     for i = 1, math.max(ping and count or 0, #self.waves) do
         local wave = self.waves[i]
@@ -605,6 +806,7 @@ function ns.SparkleReach(styleKey)
     if style.ping then return SPARK_PAD + PING_DISTANCE end
     if style.fire then return SPARK_PAD + FIRE_SIZE * (1 + FIRE_DEPTH) / 2 end
     if style.flames then return SPARK_PAD + FLAME_HEIGHT + FLAME_SIZE / 2 end
+    if style.rider then return math.max(SPARK_PAD, RIDER_GAP + RIDER_HEIGHT) end
     local biggest = 0
     for _, size in ipairs(style.sizes or {}) do biggest = math.max(biggest, size) end
     return SPARK_PAD + biggest / 2
@@ -666,6 +868,7 @@ end
 
 local cursorSparkle = ns.NewSparkle(holder)
 cursorSparkle:SetFrameLevel(holder:GetFrameLevel() + 100) -- over everything on the plate
+cursorSparkle.density = "lead" -- its spacing is the one the game plates' rings copy (LaySparks)
 
 ---------------------------------------------------------------------------
 -- ForeverUI's look
@@ -1061,15 +1264,21 @@ local function PlaceGroupLabel(text, style, blizzardHeight)
     groupLabel:ClearAllPoints()
     if style == "ForeverUI" then
         -- Below anything ForeverUI hangs under its plate (an NPC title, the cast bar).
-        local below = 2
+        local below = 2 + castPush -- clear of an isolating glow (castPush is its reach)
         local title = rawget(fuiPlate, "title")
         if title and title:IsShown() then below = math.max(below, title:GetStringHeight() + 3 + castPush) end
         local castBar = rawget(fuiPlate, "cast")
         if castBar and castBar:IsShown() then below = math.max(below, castBar:GetHeight() + 6 + castPush) end
         groupLabel:SetPoint("TOP", fuiPlate, "BOTTOM", 0, -below)
     else
-        -- The plate is drawn at the game's plate scale; the label at normal size.
-        groupLabel:SetPoint("TOP", blizzard, "TOP", 0, -(blizzardHeight * blizzard:GetScale() + 2))
+        -- The plate is drawn at the game's plate scale; the label at normal size. Without a cast
+        -- bar the glow wraps the bottom of the bar, so an isolating one pushes the label clear of
+        -- it (castPush, its reach); a cast bar is pushed out of the glow already, and the label
+        -- sits under that.
+        local push = cast:IsShown() and 0 or castPush
+        groupLabel:SetPoint("TOP", blizzard, "TOP", 0, -(blizzardHeight * blizzard:GetScale() + 2 + push))
+        groupLabel:Show()
+        return groupLabel:GetStringHeight() + 4 + push
     end
     groupLabel:Show()
     return groupLabel:GetStringHeight() + 4
@@ -1120,6 +1329,158 @@ end
 
 function ns.Card.Hide()
     holder:Hide()
+end
+
+-- The same label under game plates (the game's or ForeverUI's): every plate Groups reveals, and
+-- the one you hover when it already has a plate on screen (your target), since NOH then draws no
+-- plate of its own. Each is NOH's own frame anchored under the plate's parts: nothing of the
+-- plate itself is changed. One per plate, from a pool.
+local gameLabels, spareGameLabels = {}, {}
+
+local function Visible(region)
+    if type(region) ~= "table" or not region.IsVisible then return false end
+    local ok, shown = pcall(region.IsVisible, region)
+    return ok and shown == true
+end
+
+-- A region's bottom edge on screen (in physical pixels: its bottom times its scale), or nil if
+-- it isn't plain.
+local function ScreenBottom(region, scale)
+    local ok, bottom = pcall(region.GetBottom, region)
+    if not ok or not PlainNumber(bottom) then return nil end
+    return bottom * scale
+end
+
+-- Something the game actually draws: a visible texture that isn't see-through, or a visible font
+-- string with text in it (secret text counts, it still shows).
+local function DrawnRegion(region)
+    if not Visible(region) then return false end
+    local okType, kind = pcall(region.GetObjectType, region)
+    if not okType then return false end
+    if kind == "FontString" then
+        local ok, text = pcall(region.GetText, region)
+        return ok and (IsSecret(text) or (text ~= nil and text ~= ""))
+    end
+    if kind == "Texture" then
+        local ok, alpha = pcall(region.GetAlpha, region)
+        return ok and (IsSecret(alpha) or (type(alpha) == "number" and alpha > 0.05))
+    end
+    return false
+end
+
+-- The lowest drawn bottom edge under frame (its regions and those of its visible children, a few
+-- levels down), in physical pixels; lowest so far passed in. Hidden children are skipped whole.
+local function LowestDrawn(frame, depth, lowest)
+    local okScale, scale = pcall(frame.GetEffectiveScale, frame)
+    scale = okScale and PlainNumber(scale) or nil
+    if scale then
+        local okRegions, regions = pcall(function() return { frame:GetRegions() } end)
+        for _, region in ipairs(okRegions and regions or {}) do
+            if DrawnRegion(region) then
+                local bottom = ScreenBottom(region, scale)
+                if bottom and (not lowest or bottom < lowest) then lowest = bottom end
+            end
+        end
+    end
+    if depth > 0 then
+        local okKids, kids = pcall(function() return { frame:GetChildren() } end)
+        for _, child in ipairs(okKids and kids or {}) do
+            if Visible(child) then lowest = LowestDrawn(child, depth - 1, lowest) end
+        end
+    end
+    return lowest
+end
+
+-- How far below the health bar's bottom (in UIParent px, the label's units) the lowest drawn
+-- part of a game plate reaches, 0 if nothing is lower; nil if it can't be measured.
+local LOWEST_DEPTH = 4
+local function LowestDrawnDrop(unitFrame, bar)
+    local okScale, barScale = pcall(bar.GetEffectiveScale, bar)
+    barScale = okScale and PlainNumber(barScale) or nil
+    local barBottom = barScale and ScreenBottom(bar, barScale)
+    if not barBottom then return nil end
+    local lowest = LowestDrawn(unitFrame, LOWEST_DEPTH, nil)
+    if not lowest or lowest >= barBottom then return 0 end
+    return (barBottom - lowest) / UIParent:GetEffectiveScale()
+end
+
+-- The lowest part of a game plate the label goes under, and the gap below it.
+local function GameLabelAnchor(plate)
+    local fui = rawget(plate, "foreverPlate")
+    if Visible(fui) then
+        local below, title, castBar = 2, rawget(fui, "title"), rawget(fui, "cast")
+        if Visible(title) then
+            local ok, h = pcall(title.GetStringHeight, title)
+            if ok and PlainNumber(h) then below = math.max(below, h + 3) end
+        end
+        if Visible(castBar) then
+            local ok, h = pcall(castBar.GetHeight, castBar)
+            if ok and PlainNumber(h) then below = math.max(below, h + 6) end
+        end
+        return fui, below
+    end
+    local unitFrame = rawget(plate, "UnitFrame")
+    if not unitFrame or (unitFrame.IsForbidden and unitFrame:IsForbidden()) then return nil end
+    local container = rawget(unitFrame, "HealthBarsContainer")
+    local bar = rawget(unitFrame, "healthBar") or (container and rawget(container, "healthBar"))
+    if Visible(bar) then
+        -- Under the lowest thing the game draws on its plate (cast bar, spell name, anything
+        -- else), whatever this client calls it: hung from the health bar, as far below it as that.
+        local drop = LowestDrawnDrop(unitFrame, bar)
+        if drop then return bar, drop + 3 end
+    end
+    -- Measuring failed: the cast bar by the names other clients use, else the health bar.
+    local castBar = rawget(unitFrame, "castBar") or rawget(unitFrame, "CastBar")
+    if Visible(castBar) then return castBar, 2 end
+    if Visible(bar) then return bar, 3 end
+    return nil
+end
+
+function ns.Card.HideGameLabel(plate)
+    local frame = plate and gameLabels[plate]
+    if not frame then return end
+    gameLabels[plate] = nil
+    frame:Hide()
+    frame:ClearAllPoints()
+    spareGameLabels[#spareGameLabels + 1] = frame
+end
+
+-- Shows text under the plate, push px further down to clear an isolating glow (ns.IsolatePush;
+-- the glow wraps the game plate's cast bar, and ForeverUI's title and cast bar move down by the
+-- same amount, so the whole gap grows by it). Returns whether it could (not without text, or
+-- with nothing to hang it on).
+function ns.Card.ShowGameLabel(plate, text, push)
+    local anchor, below
+    if text and plate and not (plate.IsForbidden and plate:IsForbidden()) then
+        anchor, below = GameLabelAnchor(plate)
+        if anchor then below = below + (push or 0) end
+    end
+    if not anchor then
+        ns.Card.HideGameLabel(plate)
+        return false
+    end
+    local frame = gameLabels[plate]
+    if not frame then
+        frame = table.remove(spareGameLabels)
+        if not frame then
+            frame = CreateFrame("Frame", nil, UIParent)
+            frame:SetFrameStrata("BACKGROUND")
+            frame:SetSize(1, 1)
+            frame:EnableMouse(false)
+            frame.text = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            frame.text:SetTextColor(0.55, 0.8, 1)
+            frame.text:SetPoint("TOP")
+        end
+        gameLabels[plate] = frame
+    end
+    frame.text:SetText(text)
+    frame:ClearAllPoints()
+    if not pcall(frame.SetPoint, frame, "TOP", anchor, "BOTTOM", 0, -below) then
+        ns.Card.HideGameLabel(plate)
+        return false
+    end
+    frame:Show()
+    return true
 end
 
 function ns.Card.IsShown()

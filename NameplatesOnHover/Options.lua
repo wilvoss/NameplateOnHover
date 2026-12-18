@@ -9,6 +9,7 @@ local MIN_WIDTH = 260      -- narrowest
 local TWO_COLUMNS_MIN = 480 -- below this, columns stack into one
 -- Spacing is kept tight so the whole page fits the Options window without scrolling.
 local GAP = 2               -- between rows
+local SCROLL_BOTTOM_SPACE = 32 -- px of empty page under the last box in the scrolling area
 local BOX_PAD = 12
 local BOX_PAD_X = 18        -- inside a box's left and right edges (50% more than BOX_PAD, the user's request)
 local PLAIN_PAD = 4         -- above and below the rows of a box with no border
@@ -304,7 +305,9 @@ local function RefreshPage()
         header.popButton:SetPoint("TOPRIGHT", fixed, "TOPLEFT", PAGE_LEFT + boxWidth, -8)
         header.popButton:SetText(ns.db.popout and "Dock" or "Pop Out")
     end
-    content:SetSize(PAGE_LEFT + boxWidth + 4, -yScroll + 4)
+    -- SCROLL_BOTTOM_SPACE of empty page under the last box, so scrolled to the bottom it has room
+    -- to breathe.
+    content:SetSize(PAGE_LEFT + boxWidth + 4, -yScroll + SCROLL_BOTTOM_SPACE)
     if scrollRules then
         scrollRules.top:SetWidth(boxWidth)
         scrollRules.bottom:SetWidth(boxWidth)
@@ -1020,16 +1023,243 @@ local function AddRoundedRect(frame, corner)
     return fills, edges
 end
 
+-- Favourite looks: starred on their card, and shown small in a Favorites row above the cards,
+-- where clicking one chooses it. db.glowFavorites: look key -> the order it was starred in (a
+-- number, the newest highest; true from the first version counts as the oldest).
+local FAVORITE_SIZE = 16          -- px, the star on a card
+local FAVORITE_SMALL_SIZE = 13    -- px, the star on a favourite in the row
+local FAVORITE_COLOR = { 1, 0.82, 0 } -- the UI's gold
+local FAVORITE_SCALE = 0.5        -- a favourite's preview, as a share of a card's
+local FAVORITE_TOP = 6            -- px above a favourite's preview, room for its star (no name: the preview says it)
+local FAVORITE_PREVIEW_SCALE = 0.6 -- the preview inside a favourite, as a share of a card's
+local FAVORITE_GAP = 6            -- px between favourites
+local FAVORITE_MARGIN = 4         -- px (before scaling) between a favourite's glow and its edge
+local FAVORITE_MIN_WIDTH = 60     -- px at the least
+local FAVORITE_LABEL = 18         -- px for the row's "Favorites" label line
+local FAVORITES_LINE_GAP = 16     -- px above and below the light line between the row and the cards (equal)
+local FAVORITES_LINE_ALPHA = 0.15 -- the line's whiteness
+
+local function FavoriteOrder(key)
+    local favorites = ns.db and ns.db.glowFavorites
+    local value = type(favorites) == "table" and favorites[key]
+    if value == true then return 0 end
+    return type(value) == "number" and value or nil
+end
+
+local function IsFavorite(key)
+    return FavoriteOrder(key) ~= nil
+end
+
+-- Stars or unstars a look; returns whether it is now a favourite.
+local function ToggleFavorite(key)
+    local db = ns.db
+    if type(db.glowFavorites) ~= "table" then db.glowFavorites = {} end
+    if IsFavorite(key) then
+        db.glowFavorites[key] = nil
+        return false
+    end
+    local newest = 0
+    for other in pairs(db.glowFavorites) do newest = math.max(newest, FavoriteOrder(other) or 0) end
+    db.glowFavorites[key] = newest + 1
+    return true
+end
+
+-- A favourite star button on parent, size px: gold while the look is a favourite, pressed in like
+-- the group glow switches while not; greyed and unclickable while the Glow box is. onClick runs
+-- after it toggles, with whether it's now a favourite. Returns the button and its painter.
+local function AddFavoriteStar(parent, size, key, onClick)
+    local button = CreateFrame("Button", nil, parent)
+    button:SetSize(size, size)
+    button:SetMotionScriptsWhileDisabled(true)
+    local star = Star(button, size, 0, 0)
+    local function Paint()
+        local usable = GlowEnabled()
+        local hovered = usable and button:IsMouseOver()
+        button:SetEnabled(usable)
+        if IsFavorite(key) then
+            local shade = usable and (hovered and 1.15 or 1) or 0.5
+            star:SetVertexColor(math.min(1, FAVORITE_COLOR[1] * shade),
+                math.min(1, FAVORITE_COLOR[2] * shade), math.min(1, FAVORITE_COLOR[3] * shade))
+            return
+        end
+        local base = usable and STAR_OFF or STAR_DISABLED
+        local lift = hovered and STAR_OFF_HOVER or 0
+        local bottom, top = base.bottom + lift, base.top + lift
+        if not pcall(star.SetGradient, star, "VERTICAL",
+                CreateColor(bottom, bottom, bottom, 1), CreateColor(top, top, top, 1)) then
+            local middle = (bottom + top) / 2
+            star:SetVertexColor(middle, middle, middle)
+        end
+    end
+    button:SetScript("OnEnter", Paint)
+    button:SetScript("OnLeave", Paint)
+    button:SetScript("OnClick", function()
+        local on = ToggleFavorite(key)
+        onClick(on)
+    end)
+    return button, Paint
+end
+
+-- Brings frame fully into the scrolling area's view, if it isn't already (after the page has
+-- been laid out: a frame later).
+local SCROLL_MARGIN = 8
+local function ScrollIntoView(frame)
+    C_Timer.After(0, function()
+        if not frame:IsVisible() or not scroll then return end
+        local top, bottom = frame:GetTop(), frame:GetBottom()
+        local viewTop, viewBottom = scroll:GetTop(), scroll:GetBottom()
+        if not (top and bottom and viewTop and viewBottom) then return end
+        local offset = tonumber(scroll:GetVerticalScroll()) or 0
+        if top > viewTop then
+            ScrollTo(offset - (top - viewTop) - SCROLL_MARGIN)
+        elseif bottom < viewBottom then
+            -- Below: scroll down until its bottom shows, but never past its top.
+            local down = math.min(viewBottom - bottom + SCROLL_MARGIN, viewTop - SCROLL_MARGIN - top)
+            ScrollTo(offset + down)
+        end
+    end)
+end
+
+-- The cards' order: alphabetical by name while SORT_GLOWS_BY_NAME is on (the user's choice,
+-- 2026-12-18); false puts them back in ns.SPARKLE_STYLES' order (Card.lua).
+local SORT_GLOWS_BY_NAME = true
+local function PickerStyles()
+    local styles = {}
+    for _, style in ipairs(ns.SPARKLE_STYLES) do styles[#styles + 1] = style end
+    if SORT_GLOWS_BY_NAME then
+        table.sort(styles, function(a, b) return a.label:lower() < b.label:lower() end)
+    end
+    return styles
+end
+
 local function AddStylePicker()
     local db = ns.db
     local plateWidth, plateHeight = 150, 28 -- the sample's size, until it has been drawn
     -- Space under the description to match the other boxes, where the checkbox art leaves about
     -- 5 px empty above each box: 3 px plus the usual 2 px gap between rows.
     AddRow(3)
+
+    -- Favorites: the starred looks, small, in the order they were starred, under a "Favorites"
+    -- label, with a light line under them before the cards. Clicking one chooses it; its star
+    -- unstars it. The whole row (label and line too) is hidden while nothing is starred.
+    local favoritesRow = AddRow(10)
+    local favoritesLabel = Text(favoritesRow, "GameFontNormal") -- gold, like a section title
+    favoritesLabel:SetPoint("TOPLEFT", 0, -1)
+    favoritesLabel:SetText("Favorites")
+    local SetFavoritesLabelEnabled = Greyable(favoritesLabel)
+    local divider = favoritesRow:CreateTexture(nil, "ARTWORK")
+    divider:SetColorTexture(1, 1, 1, FAVORITES_LINE_ALPHA)
+    divider:SetHeight(1)
+    local chips = {}
+    for _, style in ipairs(ns.SPARKLE_STYLES) do
+        local chip = CreateFrame("Frame", nil, favoritesRow)
+        chip.styleKey = style.key
+        chip:Hide()
+        local fills, edges = AddRoundedRect(chip, CARD_CORNER)
+        -- The preview, a card's at FAVORITE_SCALE: plate and glow shrink together.
+        local stage = CreateFrame("Frame", nil, chip)
+        stage:SetScale(FAVORITE_SCALE)
+        stage:SetPoint("BOTTOM", chip, "BOTTOM", 0, 0)
+        chip.stage = stage
+        local sample = ns.NewPreviewPlate(stage)
+        local sparkle = ns.NewSparkle(stage, style.key)
+        sparkle:SetFrameLevel(chip:GetFrameLevel() + 10)
+
+        local function Paint()
+            local chosen = db.sparkleStyle == style.key
+            local live = GlowEnabled()
+            local hovered = live and chip:IsMouseOver()
+            local alpha = chosen and 0.08 or (hovered and 0.06 or 0.03)
+            for _, fill in ipairs(fills) do fill:SetColorTexture(1, 1, 1, alpha) end
+            for _, edge in ipairs(edges) do
+                if live then
+                    edge:SetColorTexture(CHOSEN_BORDER[1], CHOSEN_BORDER[2], CHOSEN_BORDER[3], 0.8)
+                else
+                    edge:SetColorTexture(0.5, 0.5, 0.5, 0.8)
+                end
+                edge:SetShown(chosen and PageEnabled())
+            end
+        end
+        chip:EnableMouse(true)
+        chip:SetScript("OnEnter", Paint)
+        chip:SetScript("OnLeave", Paint)
+        chip:SetScript("OnMouseUp", function(_, button)
+            if button == "LeftButton" and GlowEnabled() and db.sparkleStyle ~= style.key then
+                db.sparkleStyle = style.key
+                ns.Refresh()
+                RefreshPage()
+            end
+        end)
+        local star, PaintStar = AddFavoriteStar(chip, FAVORITE_SMALL_SIZE, style.key, function()
+            RefreshPage()
+        end)
+        star:SetPoint("TOPRIGHT", chip, "TOPRIGHT", -3, -3)
+        star:SetFrameLevel(sparkle:GetFrameLevel() + 5)
+        star:HookScript("OnEnter", Paint)
+        star:HookScript("OnLeave", Paint)
+        chips[#chips + 1] = chip
+        refreshers[#refreshers + 1] = function()
+            if not IsFavorite(style.key) then
+                sparkle:Hide()
+                return
+            end
+            Paint()
+            PaintStar()
+            local colors, grey = PreviewColors()
+            local ok, region, bar = pcall(sample.Refresh, sample, grey)
+            if ok and region then sparkle:Cover(region, colors, nil, bar) end
+            sparkle:SetShown(ok and region and true or false)
+            sparkle.alphaScale = (PageEnabled() and not grey) and 1 or (PageEnabled() and 0.6 or 0.35)
+        end
+    end
+    refreshers[#refreshers + 1] = function() SetFavoritesLabelEnabled(GlowEnabled()) end
+    favoritesRow.OnWidth = function(width)
+        local starred = {}
+        for _, chip in ipairs(chips) do
+            if IsFavorite(chip.styleKey) then starred[#starred + 1] = chip else chip:Hide() end
+        end
+        favoritesRow:SetShown(#starred > 0)
+        if #starred == 0 then return end
+        table.sort(starred, function(a, b) return FavoriteOrder(a.styleKey) < FavoriteOrder(b.styleKey) end)
+        -- All one size: as big as the furthest-reaching starred glow needs (not the furthest of
+        -- every look, as the cards are, so they stay small), in a grid as wide as fits.
+        local reach = 0
+        for _, chip in ipairs(starred) do reach = math.max(reach, ns.SparkleReach(chip.styleKey)) end
+        -- The height as before (the furthest glow's reach at FAVORITE_SCALE); the preview drawn
+        -- at FAVORITE_PREVIEW_SCALE, centred, with the same space at its sides as above and
+        -- below it, so the favourite is no wider than its content needs. (A far-reaching glow may
+        -- run a little past the edges.)
+        local stageHeight = plateHeight + reach + FAVORITE_MARGIN
+        local chipHeight = stageHeight * FAVORITE_SCALE + FAVORITE_TOP
+        local previewScale = FAVORITE_PREVIEW_SCALE
+        local space = math.max(0, (chipHeight - FAVORITE_TOP - plateHeight * previewScale) / 2)
+        local chipWidth = math.max(FAVORITE_MIN_WIDTH, plateWidth * previewScale + 2 * space)
+        local stageWidth = chipWidth / previewScale
+        local perLine = math.max(1, math.floor((width + FAVORITE_GAP) / (chipWidth + FAVORITE_GAP)))
+        for i, chip in ipairs(starred) do
+            local column, line = (i - 1) % perLine, math.floor((i - 1) / perLine)
+            chip:ClearAllPoints()
+            chip:SetPoint("TOPLEFT", favoritesRow, "TOPLEFT", column * (chipWidth + FAVORITE_GAP),
+                -(FAVORITE_LABEL + line * (chipHeight + FAVORITE_GAP)))
+            chip:SetSize(chipWidth, chipHeight)
+            chip.stage:SetScale(previewScale)
+            chip.stage:SetSize(stageWidth, (chipHeight - FAVORITE_TOP) / previewScale)
+            chip:Show()
+        end
+        local lines = math.ceil(#starred / perLine)
+        local bottom = FAVORITE_LABEL + lines * chipHeight + (lines - 1) * FAVORITE_GAP + FAVORITES_LINE_GAP
+        divider:ClearAllPoints()
+        divider:SetPoint("TOPLEFT", favoritesRow, "TOPLEFT", 0, -bottom)
+        divider:SetPoint("TOPRIGHT", favoritesRow, "TOPRIGHT", 0, -bottom)
+        -- The gap the page puts between rows (GAP) is part of the space below the line, so the
+        -- two spaces come out equal.
+        favoritesRow:SetHeight(bottom + 1 + FAVORITES_LINE_GAP - GAP)
+    end
+
     local row = AddRow(select(2, PreviewCardSize(plateWidth, plateHeight)) + CARD_SLIDERS_HEIGHT
         + CARD_EDGE_PAD)
     local cards = {}
-    for _, style in ipairs(ns.SPARKLE_STYLES) do
+    for _, style in ipairs(PickerStyles()) do
         local card = CreateFrame("Frame", nil, row)
         -- Its background, with rounded corners like the boxes', and a 1 px border round it, shown
         -- on the chosen look.
@@ -1044,7 +1274,7 @@ local function AddStylePicker()
         local titleFont, titleSize, titleFlags = title:GetFont()
         if titleFont and titleSize then title:SetFont(titleFont, titleSize + 1, titleFlags) end
         title:SetPoint("TOPLEFT", CARD_INSET, -6 - CARD_EDGE_PAD)
-        title:SetPoint("RIGHT", card, "RIGHT", -CARD_INSET, 0)
+        title:SetPoint("RIGHT", card, "RIGHT", -CARD_INSET - FAVORITE_SIZE - 4, 0) -- clear of the star
         title:SetJustifyH("LEFT")
         title:SetWordWrap(false)
         title:SetText(style.label)
@@ -1083,9 +1313,22 @@ local function AddStylePicker()
                 RefreshPage()
             end
         end)
+        -- The favourite star, top right. Starring one shows it in the Favorites row above, and
+        -- scrolls that into view; unstarring just takes it out.
+        local favorite, PaintFavorite = AddFavoriteStar(card, FAVORITE_SIZE, style.key, function(on)
+            RefreshPage()
+            if on then ScrollIntoView(favoritesRow) end
+        end)
+        favorite:SetPoint("TOPRIGHT", card, "TOPRIGHT", -CARD_INSET + 4, -4 - CARD_EDGE_PAD)
+        favorite:SetFrameLevel(sparkle:GetFrameLevel() + 5)
+        favorite:HookScript("OnEnter", Paint)
+        favorite:HookScript("OnLeave", Paint)
+        card.styleKey = style.key
+
         cards[#cards + 1] = card
         refreshers[#refreshers + 1] = function()
             Paint()
+            PaintFavorite()
             SetTitleEnabled(GlowEnabled())
             local colors, grey = PreviewColors()
             -- Guarded: a failure here would stop the rest of the page laying itself out.
@@ -1108,6 +1351,7 @@ local function AddStylePicker()
         local lines = math.ceil(#cards / columns)
         columns = math.ceil(#cards / lines) -- evened out: 2 and 2 rather than 3 and 1
         local cardWidth = (width - PREVIEW_GAP * (columns - 1)) / columns
+        -- Always in the looks' usual order (favourites show in their own row above).
         for i, card in ipairs(cards) do
             local column, line = (i - 1) % columns, math.floor((i - 1) / columns)
             card:ClearAllPoints()

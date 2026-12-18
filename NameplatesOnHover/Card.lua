@@ -15,7 +15,7 @@ local ADDON_NAME, ns = ...
 local IsSecret = ns.IsSecret
 
 -- Holds whichever plate is showing and follows the cursor.
-local holder = CreateFrame("Frame", "NameplateOnHoverCard", UIParent)
+local holder = CreateFrame("Frame", "NameplatesOnHoverCard", UIParent)
 holder:SetFrameStrata("TOOLTIP")
 holder:SetSize(1, 1)
 holder:EnableMouse(false)
@@ -76,6 +76,191 @@ local function ColorName(fontString, unit, classColoredBar)
 end
 
 ---------------------------------------------------------------------------
+-- Glow: sparks circling a plate's edge, or ping waves growing out from it, in the groups' colours
+---------------------------------------------------------------------------
+
+-- The glow round a plate, in one of several looks. Used on the cursor plate here, on the game's
+-- plates (Core.lua) and in the previews on the settings page. ns.SparkleColors picks the colours,
+-- one for each group the unit is in with its sparkle on, and every look shares them out equally.
+-- The look (db.sparkleStyle) and speed (db.sparkleSpeed) are chosen in the settings page's Glow box.
+--   * Sparks (Stars, Dots): one ring circling the edge, all one way, each spark twinkling on its
+--     own beat, like the sparkle on a pet's autocast button; the sparks take the colours in turn.
+--   * Ping: like sonar, outlines of the plate that start as a solid line at its edge and grow
+--     outwards, fading as they go; several overlap, evenly spaced, the colours taking turns.
+local SPARK_COUNT = 40     -- sparks in the ring (as many as four rings of ten had)
+local SPARK_ALPHA = 0.9
+local SPARK_PAD = 5        -- px outside the covered region
+ns.SPARK_TARGET_PAD = 10  -- px outside your target's game plate, clear of its selection border
+local PING_WAVES = 3       -- waves at a time (at least; rounded up so the colours share equally)
+local PING_DISTANCE = 16   -- px a wave grows outwards before it has faded away
+local PING_LINE = 2        -- px, the line's thickness
+local PING_SPEED = 0.4     -- a wave takes this share of the sparks' lap time
+local PING_FADE_IN = 0.12  -- share of a wave's life spent fading in (while it already grows)
+local PING_CYCLE = 1.8     -- a wave's cycle is this many times its life; the rest is a pause before it starts again
+
+-- The looks to choose from. Sparks: texture, and sizes repeating round the ring.
+ns.SPARKLE_STYLES = {
+    { key = "stars", label = "Stars", texture = "Interface\\Cooldown\\star4",
+      sizes = { 10, 7, 10, 7, 7, 10, 7, 10, 10, 7 } },
+    { key = "dots", label = "Dots", texture = "Interface\\CHARACTERFRAME\\TempPortraitAlphaMask",
+      sizes = { 4, 3, 4, 3, 3, 4, 3, 4, 4, 3 } },
+    { key = "ping", label = "Ping", ping = true },
+}
+local STYLE_BY_KEY = {}
+for _, style in ipairs(ns.SPARKLE_STYLES) do STYLE_BY_KEY[style.key] = style end
+ns.DEFAULT_SPARKLE_STYLE = "dots"
+
+-- Seconds per lap for each speed on the settings page's slider, 1 (slow) to 5 (fast).
+local SPEED_PERIODS = { 16, 11, 8, 5.5, 3.5 }
+ns.DEFAULT_SPARKLE_SPEED = 3
+
+local function Period()
+    local speed = ns.db and tonumber(ns.db.sparkleSpeed) or ns.DEFAULT_SPARKLE_SPEED
+    return SPEED_PERIODS[math.min(5, math.max(1, math.floor(speed + 0.5)))]
+end
+
+-- A point on the edge of a width x height box, t from 0 to 1 starting at the bottom left and
+-- going up the left side.
+local function PlaceOnEdge(width, height, t)
+    local d = (t % 1) * 2 * (width + height)
+    if d < height then return 0, d end
+    d = d - height
+    if d < width then return d, height end
+    d = d - width
+    if d < height then return width, height - d end
+    return width - (d - height), 0
+end
+
+local function SparkleUpdate(self, elapsed)
+    self.clock = self.clock + elapsed
+    if self.style.ping then
+        -- Each wave grows from the edge outwards and fades, then starts again at the edge.
+        self.lap = (self.lap + elapsed / (Period() * PING_SPEED * PING_CYCLE)) % 1
+        for _, wave in ipairs(self.activeWaves) do
+            local progress = ((self.lap + wave.offset) % 1) * PING_CYCLE
+            if progress >= 1 then progress = 1 end -- waiting to start again: faded out at its widest
+            local grow = progress * PING_DISTANCE
+            wave:ClearAllPoints()
+            wave:SetPoint("TOPLEFT", self, "TOPLEFT", -grow, grow)
+            wave:SetPoint("BOTTOMRIGHT", self, "BOTTOMRIGHT", grow, -grow)
+            -- A quick fade in as it starts growing, then a slow fade out.
+            wave:SetAlpha(math.min(1, progress / PING_FADE_IN) * (1 - progress) ^ 1.5)
+        end
+        return
+    end
+    -- Moved on by the speed of the moment, so changing the speed doesn't make the ring jump.
+    self.lap = (self.lap + elapsed / Period()) % 1
+    local ok, width, height = pcall(self.GetSize, self)
+    width, height = ok and PlainNumber(width), ok and PlainNumber(height)
+    if not width or not height then return end
+    for _, spark in ipairs(self.active) do
+        local x, y = PlaceOnEdge(width, height, spark.offset + self.lap)
+        spark:SetPoint("CENTER", self, "BOTTOMLEFT", x, y)
+        spark:SetAlpha(SPARK_ALPHA * (0.55 + 0.45 * math.sin(self.clock * 5 + spark.phase)))
+    end
+end
+
+-- Gives every spark the look's texture and sizes, if the look has changed.
+local function ApplyStyle(self)
+    local key = self.fixedStyle or (ns.db and ns.db.sparkleStyle) or ns.DEFAULT_SPARKLE_STYLE
+    local style = STYLE_BY_KEY[key] or STYLE_BY_KEY[ns.DEFAULT_SPARKLE_STYLE]
+    if self.style == style then return end
+    self.style = style
+    if style.ping then return end
+    for i, spark in ipairs(self.sparks) do
+        spark:SetTexture(style.texture)
+        local size = style.sizes[(i - 1) % #style.sizes + 1]
+        spark:SetSize(size, size)
+    end
+end
+
+-- One ping wave: an outline of four lines, drawn inside its own frame's edge.
+local function NewWave(self)
+    local wave = CreateFrame("Frame", nil, self)
+    wave.edges = {}
+    for _, side in ipairs({ { "TOPLEFT", "TOPRIGHT" }, { "BOTTOMLEFT", "BOTTOMRIGHT" },
+            { "TOPLEFT", "BOTTOMLEFT" }, { "TOPRIGHT", "BOTTOMRIGHT" } }) do
+        local edge = wave:CreateTexture(nil, "OVERLAY")
+        edge:SetPoint(side[1])
+        edge:SetPoint(side[2])
+        if side[1]:sub(1, 3) == side[2]:sub(1, 3) then edge:SetHeight(PING_LINE) else edge:SetWidth(PING_LINE) end
+        wave.edges[#wave.edges + 1] = edge
+    end
+    wave:Hide()
+    return wave
+end
+
+-- Puts the glow round region in colors ({ { r, g, b }, ... }), shared out equally: the ring uses
+-- the most sparks up to SPARK_COUNT that divide evenly (39 for three colours); the ping, enough
+-- waves for each colour to have the same number. pad: px outside region (SPARK_PAD unless given).
+local function SparkleCover(self, region, colors, pad)
+    pad = pad or SPARK_PAD
+    ApplyStyle(self)
+    self:ClearAllPoints()
+    self:SetPoint("TOPLEFT", region, "TOPLEFT", -pad, pad)
+    self:SetPoint("BOTTOMRIGHT", region, "BOTTOMRIGHT", pad, -pad)
+    local n = math.max(1, #colors)
+    local ping = self.style.ping
+    local count = ping and n * math.ceil(PING_WAVES / n) or SPARK_COUNT - SPARK_COUNT % n
+    wipe(self.active)
+    wipe(self.activeWaves)
+    for i, spark in ipairs(self.sparks) do
+        if not ping and i <= count then
+            local color = colors[(i - 1) % n + 1]
+            spark.offset = (i - 1) / count
+            spark:SetVertexColor(color[1], color[2], color[3])
+            spark:Show()
+            self.active[#self.active + 1] = spark
+        else
+            spark:Hide()
+        end
+    end
+    for i = 1, math.max(ping and count or 0, #self.waves) do
+        local wave = self.waves[i]
+        if ping and i <= count then
+            if not wave then
+                wave = NewWave(self)
+                self.waves[i] = wave
+            end
+            local color = colors[(i - 1) % n + 1]
+            wave.offset = (i - 1) / count
+            for _, edge in ipairs(wave.edges) do edge:SetColorTexture(color[1], color[2], color[3], 1) end
+            wave:Show()
+            self.activeWaves[#self.activeWaves + 1] = wave
+        elseif wave then
+            wave:Hide()
+        end
+    end
+    self:Show()
+end
+
+-- fixedStyle: a look's key, to always use that one (the settings page's previews); otherwise it
+-- follows the chosen look.
+function ns.NewSparkle(parent, fixedStyle)
+    local frame = CreateFrame("Frame", nil, parent)
+    frame:EnableMouse(false)
+    frame.clock = math.random() * 10 -- so plates side by side don't sparkle in step
+    frame.lap = math.random()
+    frame.fixedStyle = fixedStyle
+    frame.sparks, frame.active = {}, {}
+    frame.waves, frame.activeWaves = {}, {}
+    for i = 1, SPARK_COUNT do
+        local spark = frame:CreateTexture(nil, "OVERLAY")
+        spark:SetBlendMode("ADD")
+        spark.phase = math.random() * 2 * math.pi
+        spark:Hide()
+        frame.sparks[i] = spark
+    end
+    frame.Cover = SparkleCover
+    frame:SetScript("OnUpdate", SparkleUpdate)
+    frame:Hide()
+    return frame
+end
+
+local cursorSparkle = ns.NewSparkle(holder)
+cursorSparkle:SetFrameLevel(holder:GetFrameLevel() + 20) -- over the plate
+
+---------------------------------------------------------------------------
 -- ForeverUI's look
 ---------------------------------------------------------------------------
 
@@ -95,7 +280,7 @@ end
 
 local fuiPlate
 
-local function always() return true, "Nameplate on Hover" end
+local function always() return true, "Nameplates on Hover" end
 
 -- Draws the hovered unit with ForeverUI's own code. Its "who gets a plate" rules are about the
 -- plates over heads, so they are skipped for this one: you asked for it by hovering.
@@ -220,6 +405,111 @@ cast.text = cast:CreateFontString(nil, "OVERLAY")
 Font(cast.text, "SystemFont_NamePlateCastBar", "GameFontHighlightSmall")
 cast.text:SetPoint("TOP", cast, "BOTTOM", 0, -1)
 cast:Hide()
+
+-- The sparkle goes round the whole of a Blizzard-style plate: its name, health bar and level box,
+-- and whatever else is showing above or below them (auras, cast bar, the spell's name). They
+-- aren't one frame, so helper (a plain frame) is sized and placed round them, measured in the
+-- bar's own units: from the bottom of the lowest part to the top of the highest, and from the
+-- bar's left to the level box's right, wider wherever a part is wider (parts are centred over the
+-- bar). Anything the game won't measure (secret) falls back to the sizes recorded from a real plate.
+--   bar, name, level: the regions (name and level may be nil); levelGap: px between bar and level.
+--   extras: optional { above = { { region, gap[, "content"] }, ... }, below = { ... } }, stacked
+--   outwards from the name (above) or the bar (below) in that order; hidden ones are skipped.
+--   "content": a container measured by what's in it (ContentHeight), and left out while empty.
+local NAME_GAP = 6 -- between the name and the bar, as in the recording
+
+local function Measure(region, method)
+    if not region then return nil end
+    local ok, value = pcall(region[method], region)
+    return ok and PlainNumber(value) or nil
+end
+
+local function IsDrawn(region)
+    if not region then return false end
+    local ok, shown = pcall(region.IsVisible, region)
+    return ok and not IsSecret(shown) and shown == true
+end
+
+-- For a container such as the auras: the height of what's actually in it (its tallest visible
+-- piece with a picture, an aura's icon, so one row), or nil when nothing in it is showing. The
+-- container itself keeps its full size even when empty, which left a big gap above the name.
+local function ContentHeight(frame, depth)
+    local tallest
+    local okKids, kids = pcall(function() return { frame:GetChildren() } end)
+    for _, child in ipairs(okKids and kids or {}) do
+        if IsDrawn(child) then
+            local okRegions, regions = pcall(function() return { child:GetRegions() } end)
+            for _, region in ipairs(okRegions and regions or {}) do
+                if region.GetTexture and IsDrawn(region) then
+                    local okTexture, texture = pcall(region.GetTexture, region)
+                    if okTexture and (IsSecret(texture) or texture ~= nil) then
+                        local height = Measure(child, "GetHeight")
+                        if height and height > 0 then tallest = math.max(tallest or 0, height) end
+                        break
+                    end
+                end
+            end
+            if depth > 0 then
+                local inner = ContentHeight(child, depth - 1)
+                if inner then tallest = math.max(tallest or 0, inner) end
+            end
+        end
+    end
+    return tallest
+end
+
+-- A part's width and height: a font string by its text, anything else by its frame.
+local function SizeOf(region)
+    local isText = region.GetStringWidth ~= nil
+    return Measure(region, isText and "GetStringWidth" or "GetWidth") or 0,
+        Measure(region, isText and "GetStringHeight" or "GetHeight") or 0
+end
+
+function ns.FitBounds(helper, bar, name, level, levelGap, extras)
+    local barWidth = Measure(bar, "GetWidth") or BAR_WIDTH
+    local barHeight = Measure(bar, "GetHeight") or BAR_HEIGHT
+    local left, right, top, bottom = 0, barWidth, barHeight, 0
+    local function Widen(width)
+        if width > barWidth then
+            left = math.min(left, -(width - barWidth) / 2)
+            right = math.max(right, (barWidth + width) / 2)
+        end
+    end
+    if IsDrawn(level) then
+        right = right + levelGap + (Measure(level, "GetWidth") or LEVEL_WIDTH)
+    end
+    if IsDrawn(name) then
+        top = top + NAME_GAP + (Measure(name, "GetStringHeight") or 12)
+        Widen(Measure(name, "GetStringWidth") or 0)
+    end
+    for _, part in ipairs(extras and extras.above or {}) do
+        if part[3] == "content" then
+            -- A container (the auras): only as tall as what's in it, and only if anything is.
+            local height = IsDrawn(part[1]) and ContentHeight(part[1], 2)
+            if height then top = top + part[2] + height end
+        elseif IsDrawn(part[1]) then
+            local width, height = SizeOf(part[1])
+            top = top + part[2] + height
+            Widen(width)
+        end
+    end
+    for _, part in ipairs(extras and extras.below or {}) do
+        if IsDrawn(part[1]) then
+            local width, height = SizeOf(part[1])
+            bottom = bottom - part[2] - height
+            Widen(width)
+        end
+    end
+    helper:ClearAllPoints()
+    helper:SetPoint("BOTTOMLEFT", bar, "BOTTOMLEFT", left, bottom)
+    helper:SetSize(right - left, top - bottom)
+    return helper
+end
+
+-- Round the cursor plate's Blizzard look; in its scale, since it's a child of it. Its cast bar
+-- hangs 7 px under the bar, the spell's name 1 px under that.
+local cursorBounds = CreateFrame("Frame", nil, blizzard)
+local CURSOR_EXTRAS = { below = { { cast, 7 }, { cast.text, 1 } } }
 
 local function UpdateCast(unit)
     local reverse = false
@@ -394,6 +684,17 @@ function ns.Card.ShowFor(unit)
         blizzard:SetHeight(height + extra / blizzard:GetScale())
         cursorGap = 22
         ns.Card.style = "Blizzard"
+    end
+    -- Group sparkle round the plate: ForeverUI's box, or the Blizzard look's name, bar and level
+    -- (just the name if names only).
+    local colors = ns.SparkleColors(unit)
+    if colors then
+        local region = ns.Card.style == "ForeverUI" and fuiPlate
+            or (health:IsShown()
+                and ns.FitBounds(cursorBounds, health, name, levelFrame, LEVEL_GAP, CURSOR_EXTRAS) or name)
+        cursorSparkle:Cover(region, colors)
+    else
+        cursorSparkle:Hide()
     end
     holder:Show()
 end

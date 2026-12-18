@@ -20,16 +20,27 @@ ns.CATEGORIES = {
 -- Friends and family. These add to the unit types above: a group member shows even with
 -- Friendly Players off. Each test is defined below, once the safe readers exist.
 -- The keys are older than the labels: "party" is Group (your party, or your whole
--- raid) and "raid" is Raid Subgroup (your own group of five within a raid). coveredBy: greyed
--- out while that one is ticked, since it already includes these people.
+-- raid) and "raid" is Raid Subgroup (your own group of five within a raid). coveredBy: ticking
+-- either one unticks the other, since that one already includes these people.
+-- sparkle: the colour of the stars circling a member's plate (see ns.SparkleColors), and
+-- sparkleTitle and sparkleTooltip for its switch on the settings page. Raid Subgroup is the raid
+-- chat orange.
 ns.RELATIONSHIPS = {
-    { key = "friends", label = "Friends", short = "Friend", tooltip = "Your friends list and Battle.net friends." },
-    { key = "guild",   label = "Guild", short = "Guild" },
-    { key = "party",   label = "Group", short = "Group",
-      tooltip = "Everyone in your party or raid." },
+    { key = "friends", label = "Friends", short = "Friend", tooltip = "Your friends list and Battle.net friends.",
+      sparkle = { 1, 0.35, 1 }, sparkleTitle = "Friends Sparkle",
+      sparkleTooltip = "Magenta sparkles circle the nameplates NOH shows for your friends." },
+    { key = "guild",   label = "Guild Members", short = "Guild",
+      sparkle = { 0.3, 1, 0.4 }, sparkleTitle = "Guild Sparkle",
+      sparkleTooltip = "Green sparkles circle the nameplates NOH shows for your guild members." },
+    { key = "party",   label = "Group Members", short = "Group",
+      tooltip = "Everyone in your party or raid.",
+      sparkle = { 0.4, 0.9, 1 }, sparkleTitle = "Group Sparkle",
+      sparkleTooltip = "Cyan sparkles circle the nameplates NOH shows for everyone in your party or raid." },
     { key = "raid",    label = "Raid Subgroup", short = "Subgroup", coveredBy = "party",
-      tooltip = "Only your own group of five in a raid. Unavailable while Group is "
-          .. "ticked, since that already includes them." },
+      tooltip = "Only your own group of five in a raid. Ticking it unticks Group Members, and "
+          .. "ticking Group Members unticks it, since that already includes them.",
+      sparkle = { 1, 0.5, 0 }, sparkleTitle = "Raid Subgroup Sparkle",
+      sparkleTooltip = "Orange sparkles circle the nameplates NOH shows for your own group of five in a raid." },
 }
 
 -- Modifier keys that can be required for hovering to show the plate.
@@ -65,24 +76,33 @@ ns.DEFAULTS = {
         enemyPet = true,
         enemyNPC = true,
     },
-    -- When a person in "Always Revealed" is hovered in an "Always Ignored" place:
+    -- When a person in "Groups" is hovered in an "Ignored" place:
     -- false = Places Win (no plate), true = People Win (plate shows).
     peopleWin = true,
     relationships = {
         party = true,
-        raid = true, -- Raid Subgroup: greyed out while Group (party) is on
+        raid = false, -- Raid Subgroup: off while Group (party) is on
         guild = true,
         friends = true,
     },
-    -- How far each Always Revealed group's nameplates go (the dropdown on its row): "unit" =
-    -- just the hovered member gets one (Target Hover), "group" = hovering a member reveals every
-    -- member's (Group Hover), "always" = members always have theirs (All Always On).
-    revealModes = {
-        friends = "unit",
-        guild = "unit",
-        party = "unit",
-        raid = "unit",
+    -- Groups, for every ticked group: false = hovering a member reveals every nearby
+    -- member's nameplate, true = nearby members always have theirs ("Always Show"). Each group
+    -- had its own choice until 2026-12-17.
+    revealAlways = false,
+    -- Sparkles round the plates of a group's members, for groups with a sparkle colour.
+    sparkles = {
+        friends = true,
+        guild = false,
+        party = false,
+        raid = false,
     },
+    -- The Glow box: how fast the sparkles go round (1 slow to 5 fast) and their look (a key in
+    -- ns.SPARKLE_STYLES, Card.lua).
+    sparkleSpeed = 3,
+    sparkleStyle = "dots",
+    -- The settings in their own window (Pop Out) instead of the Options window. Where the window
+    -- sits and its size go in window = { point, relativePoint, x, y, width, height }.
+    popout = false,
     -- The minimap button: where it sits round the map's edge (degrees, 0 = east, counter-
     -- clockwise) and whether /noh minimap has hidden it.
     minimap = {
@@ -96,7 +116,7 @@ local getMetadata = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
 ns.VERSION = (getMetadata and getMetadata(ADDON_NAME, "Version")) or "?"
 
 local UPDATE_INTERVAL = 0.05
-local PREFIX = "|cff66ccffNameplate on Hover:|r "
+local PREFIX = "|cff66ccffNameplates on Hover:|r "
 
 local db
 
@@ -305,7 +325,7 @@ local function FactionColorCode(unit)
 end
 
 -- The groups this unit is in, as a short list for under the plate ("Friend, Guild"), or nil.
--- Every group that applies is named, ticked under Always Revealed or not. A player from the
+-- Every group that applies is named, ticked under Groups or not. A player from the
 -- other faction gets their faction's name, red or yellow like their name. "Subgroup" only means something in a raid,
 -- and there it replaces "Group" for your own five.
 function ns.GroupLabels(unit)
@@ -325,6 +345,85 @@ function ns.GroupLabels(unit)
     local faction = OtherFaction(unit)
     if faction then names[#names + 1] = FactionColorCode(unit) .. faction .. "|r" end
     return #names > 0 and table.concat(names, ", ") or nil
+end
+
+local RELATIONSHIP_BY_KEY = {}
+for _, info in ipairs(ns.RELATIONSHIPS) do RELATIONSHIP_BY_KEY[info.key] = info end
+
+-- The order the sparkles were switched on (group keys, earliest first), kept in db.sparkleOrder:
+-- the colours take turns round the ring in this order. Tidied
+-- so it holds exactly the groups whose sparkle is on; any missing (an old save, the defaults) go
+-- on the end in the settings page's order.
+local function TidySparkleOrder()
+    local order = type(db.sparkleOrder) == "table" and db.sparkleOrder or {}
+    local tidy, seen = {}, {}
+    for _, key in ipairs(order) do
+        if db.sparkles[key] and not seen[key] then
+            seen[key] = true
+            tidy[#tidy + 1] = key
+        end
+    end
+    for _, info in ipairs(ns.RELATIONSHIPS) do
+        if info.sparkle and db.sparkles[info.key] and not seen[info.key] then
+            tidy[#tidy + 1] = info.key
+        end
+    end
+    db.sparkleOrder = tidy
+end
+
+-- Switches a group's sparkle on (to the outside) or off. Used by the settings page.
+function ns.SetSparkle(key, on)
+    db.sparkles[key] = on and true or false
+    if type(db.sparkleOrder) == "table" then
+        for i = #db.sparkleOrder, 1, -1 do
+            if db.sparkleOrder[i] == key then table.remove(db.sparkleOrder, i) end
+        end
+        if on then db.sparkleOrder[#db.sparkleOrder + 1] = key end
+    end
+    TidySparkleOrder()
+end
+
+-- The sparkle colours for this unit's plate, as a list, or nil: one for each group it is in that
+-- is ticked and has its sparkle on, in the order the sparkles were switched on. They share the
+-- ring of stars equally.
+-- isMember: optional test (group key) to use in place of the usual ones; the tracker passes one,
+-- because the Raid Subgroup test doesn't work on a plate's unit.
+
+-- /noh glow: every plate on screen sparkles as your target would, in the settings page preview's
+-- colours, to try the look out. Not saved.
+local testSparkle = false
+
+-- The colours the settings page's previews (and /noh glow) sparkle in, as a list, or nil (no
+-- sparkle): the groups that are ticked and have their sparkle on, in the order the sparkles were
+-- switched on (as a plate in all of them would show).
+function ns.PreviewSparkleColors()
+    local colors = {}
+    if db then
+        if type(db.sparkleOrder) ~= "table" then TidySparkleOrder() end
+        for _, key in ipairs(db.sparkleOrder) do
+            local info = RELATIONSHIP_BY_KEY[key]
+            if info and info.sparkle and db.relationships[key] and db.sparkles[key] then
+                colors[#colors + 1] = info.sparkle
+            end
+        end
+    end
+    return #colors > 0 and colors or nil
+end
+
+function ns.SparkleColors(unit, isMember)
+    if not db or not unit then return nil end
+    if testSparkle then return ns.PreviewSparkleColors() end
+    if type(db.sparkleOrder) ~= "table" then TidySparkleOrder() end
+    local colors = {}
+    for _, key in ipairs(db.sparkleOrder) do
+        local info = RELATIONSHIP_BY_KEY[key]
+        if info and info.sparkle and db.relationships[key] and db.sparkles[key] then
+            local member
+            if isMember then member = isMember(key) else member = RELATIONSHIP_TESTS[key](unit) end
+            if member then colors[#colors + 1] = info.sparkle end
+        end
+    end
+    return #colors > 0 and colors or nil
 end
 
 -- How visible a plate must be to count as shown. Faded ones still count (ForeverUI fades
@@ -393,29 +492,26 @@ local function ShouldShow()
     if not db.enabled or not IsModifierHeld() or not inWorld or HasShownPlate("mouseover") then
         return false
     end
-    -- In an "Always Ignored" place: nothing shows, unless people are set to win there.
+    -- In an "Ignored" place: nothing shows, unless people are set to win there.
     if not IsActive() then
         return db.peopleWin and PersonEnabled("mouseover")
     end
     return TypeEnabled("mouseover") or PersonEnabled("mouseover")
 end
 
-local RELATIONSHIP_BY_KEY = {}
-for _, info in ipairs(ns.RELATIONSHIPS) do RELATIONSHIP_BY_KEY[info.key] = info end
-
 -- The group's reveal choice, or "unit" while it's unticked or covered by another ticked group
 -- (Raid Subgroup while Group is ticked: Group's choice applies to them).
 local function RevealMode(key)
     local coveredBy = RELATIONSHIP_BY_KEY[key].coveredBy
     if not db.relationships[key] or (coveredBy and db.relationships[coveredBy]) then return "unit" end
-    return db.revealModes[key] or "unit"
+    return db.revealAlways and "always" or "group"
 end
 
 -- When a member of each group set to Group Hover was last hovered, by group key.
 local hoverAt = {}
 
 -- Notes the groups of the unit under the mouse, if hovering would give them a plate here (keys
--- held, not kept out by an Always Ignored place), whether or not they already have one.
+-- held, not kept out by an Ignored place), whether or not they already have one.
 local function NoteHoveredGroups()
     if not db.enabled or not IsModifierHeld() or not MouseoverInWorld() then return end
     if not IsActive() and not db.peopleWin then return end
@@ -448,7 +544,7 @@ function ns.SetEnabled(on)
     if ns.RefreshMinimapButton then ns.RefreshMinimapButton() end
 end
 
-function NameplateOnHover_Toggle()
+function NameplatesOnHover_Toggle()
     if not db then return end
     ns.SetEnabled(not db.enabled)
     print(PREFIX .. (db.enabled and "|cff66ff66on|r" or "|cffff6666off|r"))
@@ -553,7 +649,7 @@ local function CopyDefaults(src, dst)
 end
 
 local function LoadSettings()
-    local saved = NameplateOnHoverDB or {}
+    local saved = NameplatesOnHoverDB or {}
     if saved.version ~= DB_VERSION then
         -- Settings from earlier versions that no longer exist.
         saved.showTarget, saved.manageCVars, saved.lastDebug = nil, nil, nil
@@ -574,17 +670,24 @@ local function LoadSettings()
     end
     -- Your own character was an option once; the game never reports it as hovered.
     if type(saved.categories) == "table" then saved.categories.self = nil end
-    -- Friends had the only reveal choice at first.
-    if saved.friendsMode ~= nil then
-        if type(saved.revealModes) ~= "table" then saved.revealModes = {} end
-        saved.revealModes.friends = saved.friendsMode
-        saved.friendsMode = nil
+    -- Each group had its own reveal choice at first (Friends alone before that); any group set
+    -- to "always" carries over to the one Always Show choice.
+    if saved.revealAlways == nil and (saved.friendsMode ~= nil or saved.revealModes ~= nil) then
+        local always = saved.friendsMode == "always"
+        if type(saved.revealModes) == "table" then
+            for _, mode in pairs(saved.revealModes) do
+                if mode == "always" then always = true end
+            end
+        end
+        saved.revealAlways = always
     end
-    NameplateOnHoverDB = CopyDefaults(ns.DEFAULTS, saved)
-    for key, mode in pairs(NameplateOnHoverDB.revealModes) do
-        if mode ~= "unit" and mode ~= "group" and mode ~= "always" then NameplateOnHoverDB.revealModes[key] = "unit" end
+    saved.friendsMode, saved.revealModes = nil, nil
+    -- Group and Raid Subgroup could both be ticked until 2026-12-17.
+    if type(saved.relationships) == "table" and saved.relationships.party then
+        saved.relationships.raid = false
     end
-    return NameplateOnHoverDB
+    NameplatesOnHoverDB = CopyDefaults(ns.DEFAULTS, saved)
+    return NameplatesOnHoverDB
 end
 
 local events = CreateFrame("Frame")
@@ -602,6 +705,7 @@ events:SetScript("OnEvent", function(_, event, arg1)
         local ok, err = pcall(function()
             db = LoadSettings()
             ns.db = db
+            TidySparkleOrder()
             ns.CreateOptions()
             ns.CreateMinimapButton()
             HookTooltip()
@@ -643,7 +747,7 @@ end)
 ---------------------------------------------------------------------------
 
 -- /noh dumpplate: records how the game builds one of its own nameplates (frames, textures,
--- fonts, sizes, anchors) into NameplateOnHoverDB.plateDump, written to disk on /reload. Used
+-- fonts, sizes, anchors) into NameplatesOnHoverDB.plateDump, written to disk on /reload. Used
 -- to make the Blizzard-look hover plate match the real thing. Only reads; changes nothing.
 
 local MAX_DEPTH = 5
@@ -753,7 +857,7 @@ local function FindPlate()
 end
 
 function ns.DumpPlate()
-    local prefix = "|cff66ccffNameplate on Hover:|r "
+    local prefix = "|cff66ccffNameplates on Hover:|r "
     local plate, unit = FindPlate()
     if not plate then
         print(prefix .. "the game isn't drawing any nameplates right now, so there's nothing to read. Stand near"
@@ -781,7 +885,7 @@ end
 -- work here: it switches friendly plates on for a moment (then Always Show Nameplates too, if it's
 -- off), counts the plates it can read for each group, and puts both settings back. Out of combat
 -- only; the game won't change nameplate settings in combat. The results go to chat and to
--- NameplateOnHoverDB.probeResult, written to disk on /reload.
+-- NameplatesOnHoverDB.probeResult, written to disk on /reload.
 
 local PROBE_CVARS = { "nameplateShowFriends", "nameplateShowAll", "nameplateShowOnlyNameForFriendlyPlayerUnits" }
 local PROBE_LOOKUPS = {
@@ -1096,8 +1200,8 @@ function ns.Probe(showResults)
         return
     end
     if ns.IsTracking() then
-        print(PREFIX .. "NOH has Always Show Nameplates switched on for Always Revealed groups right now."
-            .. " Set every group to Target Hover to probe.")
+        print(PREFIX .. "NOH has Always Show Nameplates switched on for Groups right now."
+            .. " Untick every group under Groups to probe.")
         return
     end
     if InCombatLockdown() then
@@ -1207,7 +1311,7 @@ function ns.Probe(showResults)
 end
 
 ---------------------------------------------------------------------------
--- Always Revealed groups' nameplates
+-- Groups' nameplates (the Groups box)
 ---------------------------------------------------------------------------
 
 -- Groups set to Group Hover or All Always On. A spot over someone's head only comes from their
@@ -1302,6 +1406,117 @@ local function ShowLabel(plate, unit)
     label:Show()
 end
 
+-- Sparkles round revealed plates (ns.NewSparkle is in Card.lua). Like the names, their own
+-- frames anchored to the plate (see SparkleRegion for what they go round).
+local sparkles, spareSparkles = {}, {}
+
+local function ReleaseSparkle(plate)
+    local sparkle = sparkles[plate]
+    if not sparkle then return end
+    sparkles[plate] = nil
+    sparkle:Hide()
+    sparkle:ClearAllPoints()
+    spareSparkles[#spareSparkles + 1] = sparkle
+end
+
+-- The game plate's level box: found by its art (the atlas the recording showed). Remembered per
+-- plate frame once found (the game reuses them); while not found, looked for again every few
+-- seconds, in case the game builds it later.
+local LEVEL_ATLAS = "UI-HUD-Nameplates-LevelIndicator"
+local GAME_LEVEL_GAP = 7  -- between the game's bar and level box, as recorded
+
+-- The other parts of a game plate the sparkle goes round: its auras above the name and its cast
+-- bar under the health bar, under whichever names this client uses for them (not confirmed;
+-- /noh dumpplate shows the real ones). Gaps in px, guessed.
+local GAME_ABOVE = { -- containers: measured by the auras in them, left out while empty
+    { "AurasFrame", 4, "content" }, { "BuffFrame", 4, "content" }, { "aurasFrame", 4, "content" },
+}
+local GAME_BELOW = { { "castBar", 3 }, { "CastBar", 3 } }
+
+local function GameExtras(unitFrame)
+    local extras = { above = {}, below = {} }
+    for side, list in pairs({ above = GAME_ABOVE, below = GAME_BELOW }) do
+        for _, candidate in ipairs(list) do
+            local region = rawget(unitFrame, candidate[1])
+            if type(region) == "table" and region.IsVisible then
+                extras[side][#extras[side] + 1] = { region, candidate[2], candidate[3] }
+                break -- one of each
+            end
+        end
+    end
+    return extras
+end
+local LEVEL_RETRY = 2     -- seconds before looking again for a level box that wasn't found
+local levelBoxes = setmetatable({}, { __mode = "k" }) -- plate frame -> the box, or when it wasn't found
+
+-- Every region or child of a frame (Safe keeps only the first five values).
+local function AllOf(frame, method)
+    local results = { pcall(frame[method], frame) }
+    if not table.remove(results, 1) then return {} end
+    return results
+end
+
+local function FindLevelBox(frame, depth)
+    for _, region in ipairs(AllOf(frame, "GetRegions")) do
+        local atlas = region.GetAtlas and Safe(region.GetAtlas, region)
+        if atlas and not IsSecret(atlas) and atlas == LEVEL_ATLAS then return region end
+    end
+    if depth > 0 then
+        for _, child in ipairs(AllOf(frame, "GetChildren")) do
+            local found = FindLevelBox(child, depth - 1)
+            if found then return found end
+        end
+    end
+end
+
+local function LevelBox(unitFrame)
+    local known = levelBoxes[unitFrame]
+    if type(known) == "number" and GetTime() - known < LEVEL_RETRY then return nil end
+    if known and type(known) ~= "number" then return known end
+    local found = FindLevelBox(unitFrame, 5)
+    levelBoxes[unitFrame] = found or GetTime()
+    return found
+end
+
+-- What the sparkle goes round: ForeverUI's plate box (its name is inside it), or the game's name,
+-- auras, health bar, level box and cast bar together (ns.FitBounds, with a helper frame at the
+-- plate's scale), or the plate's own frame if neither can be found.
+local function SparkleRegion(plate, sparkle)
+    local fuiPlate = rawget(plate, "foreverPlate")
+    if fuiPlate and Safe(fuiPlate.IsShown, fuiPlate) then return fuiPlate end
+    local unitFrame = rawget(plate, "UnitFrame")
+    if unitFrame then
+        local container = rawget(unitFrame, "HealthBarsContainer")
+        local bar = rawget(unitFrame, "healthBar") or (container and rawget(container, "healthBar"))
+        if bar and Safe(bar.IsShown, bar) then
+            local helper = sparkle.bounds
+            if not helper then
+                helper = CreateFrame("Frame", nil, UIParent)
+                sparkle.bounds = helper
+            end
+            local scale = Safe(bar.GetEffectiveScale, bar)
+            if type(scale) ~= "number" or IsSecret(scale) then scale = nil end
+            helper:SetScale(scale and scale > 0 and scale / UIParent:GetEffectiveScale() or 1)
+            return ns.FitBounds(helper, bar, rawget(unitFrame, "name"), LevelBox(unitFrame), GAME_LEVEL_GAP,
+                GameExtras(unitFrame))
+        end
+    end
+    return plate
+end
+
+local function ShowSparkle(plate, colors, pad)
+    local sparkle = sparkles[plate]
+    if not sparkle then
+        sparkle = table.remove(spareSparkles)
+        if not sparkle then
+            sparkle = ns.NewSparkle(UIParent)
+            sparkle:SetFrameStrata("BACKGROUND")
+        end
+        sparkles[plate] = sparkle
+    end
+    sparkle:Cover(SparkleRegion(plate, sparkle), colors, pad)
+end
+
 local function SetLook(plate, look, unit)
     local unitFrame, fuiPlate = rawget(plate, "UnitFrame"), rawget(plate, "foreverPlate")
     if look == "shown" then
@@ -1364,7 +1579,18 @@ end
 local function Decide(plate, now)
     if not plate or Safe(plate.IsForbidden, plate) then return end
     local unit = PlateUnit(plate)
-    SetLook(plate, LookFor(plate, unit, now), unit)
+    local look = LookFor(plate, unit, now)
+    SetLook(plate, look, unit)
+    -- Plates NOH reveals sparkle, and so does your target's; never your own (with /noh glow,
+    -- every shown plate does, as your target would).
+    local colors = look == "shown" and (testSparkle and ns.PreviewSparkleColors()
+        or (plate ~= now.self
+            and ns.SparkleColors(unit, function(key) return IsMember(key, plate, unit, now) end)))
+    if colors then
+        ShowSparkle(plate, colors, (testSparkle or plate == now.target) and ns.SPARK_TARGET_PAD or nil)
+    else
+        ReleaseSparkle(plate)
+    end
 end
 
 local function DecideAll()
@@ -1373,6 +1599,9 @@ local function DecideAll()
     -- Names over plates the game has taken away.
     for plate in pairs(labels) do
         if not Safe(plate.IsShown, plate) or not PlateUnit(plate) then ReleaseLabel(plate) end
+    end
+    for plate in pairs(sparkles) do
+        if not Safe(plate.IsShown, plate) or not PlateUnit(plate) then ReleaseSparkle(plate) end
     end
 end
 
@@ -1384,6 +1613,7 @@ tracker:SetScript("OnEvent", function(_, event, unit)
     else
         -- Stays hidden: the game hands the plate to someone else next, and NOH decides then.
         ReleaseLabel(plate)
+        ReleaseSparkle(plate)
     end
 end)
 -- Every frame: owners set alpha too (ForeverUI fades plates, or builds its plate a moment after
@@ -1448,7 +1678,44 @@ local function StopTracking()
         end
         wipe(looks)
         for plate in pairs(labels) do ReleaseLabel(plate) end
+        for plate in pairs(sparkles) do ReleaseSparkle(plate) end
     end)
+end
+
+-- While the tracker isn't running: your target's plate sparkles if they're in a group whose
+-- sparkle is on, as their hover plate would. Every other sparkle goes.
+local function TargetSparkle()
+    local plate = db.enabled and Safe(C_NamePlate.GetNamePlateForUnit, "target")
+    if plate and Safe(plate.IsForbidden, plate) then plate = nil end
+    local colors = plate and Bool(UnitIsUnit, "target", "player") ~= true and ns.SparkleColors("target")
+    for other in pairs(sparkles) do
+        if other ~= plate or not colors then ReleaseSparkle(other) end
+    end
+    if colors then ShowSparkle(plate, colors, ns.SPARK_TARGET_PAD) end
+end
+
+-- /noh glow while the tracker isn't running: every plate on screen sparkles as your target would.
+local function TestSparkleAll()
+    local onScreen, colors = {}, ns.PreviewSparkleColors()
+    for _, plate in ipairs(colors and Safe(C_NamePlate.GetNamePlates) or {}) do
+        if not Safe(plate.IsForbidden, plate) and PlateUnit(plate) then
+            onScreen[plate] = true
+            ShowSparkle(plate, colors, ns.SPARK_TARGET_PAD)
+        end
+    end
+    for plate in pairs(sparkles) do
+        if not onScreen[plate] then ReleaseSparkle(plate) end
+    end
+end
+
+-- Turns /noh glow on or off. Returns whether it is now on.
+function ns.ToggleTestSparkle()
+    testSparkle = not testSparkle
+    if not testSparkle and not tracking then
+        for plate in pairs(sparkles) do ReleaseSparkle(plate) end
+    end
+    ns.Refresh() -- the cursor plate
+    return testSparkle
 end
 
 local driver = CreateFrame("Frame")
@@ -1464,5 +1731,9 @@ driver:SetScript("OnUpdate", function(_, elapsed)
         StopTracking()
     elseif tracking then
         DecideAll()
+    elseif testSparkle then
+        TestSparkleAll()
+    else
+        TargetSparkle()
     end
 end)

@@ -1,4 +1,4 @@
-# Nameplate on Hover
+# Nameplates on Hover (NOH)
 
 A World of Warcraft: Forever add-on: hover over a unit and a small nameplate for it (name, level, health and cast bar) appears next to your cursor.
 
@@ -10,19 +10,19 @@ It draws its own plate instead of revealing the game's. The game only makes name
 - **Otherwise** it uses a Blizzard-style plate that follows the game's nameplate settings: size, class colours for friendly and enemy players, and names only for friendly players.
 - In either style, when health bars are in class colours, players of the other faction get their name coloured by threat, red when they're PvP and yellow otherwise, so you can still tell them apart.
 - If ForeverUI's drawing ever fails (for example after a ForeverUI update), the Blizzard style is used instead.
-- **If ForeverUI shows tooltips at the cursor**, the tooltip for units in the world is hidden while Nameplate on Hover is on, so it doesn't cover the plate. Tooltips for unit frames, items and spells are unchanged.
+- **If ForeverUI shows tooltips at the cursor**, the tooltip for units in the world is hidden while Nameplates on Hover is on, so it doesn't cover the plate. Tooltips for unit frames, items and spells are unchanged.
 
 ## The 40-nameplate cap
 
 The game draws nameplates for at most 40 units, and add-ons can't choose which. With **Always Show Nameplates** on, those 40 fill up quickly in a busy place. The unit you want often isn't one of them. You can even click a unit to target it, move the mouse away, and find it still has no nameplate.
 
-With **Always Show Nameplates** off (Options → Nameplates), the game only draws the nameplates you ask for, such as your target's, so it never reaches the cap. Click a unit and its nameplate always appears. Nameplate on Hover covers everything else: hover over any unit to see its plate without targeting it.
+With **Always Show Nameplates** off (Options → Nameplates), the game only draws the nameplates you ask for, such as your target's, so it never reaches the cap. Click a unit and its nameplate always appears. Nameplates on Hover covers everything else: hover over any unit to see its plate without targeting it.
 
 Either setting works with the add-on; which you use is up to you.
 
 ## Install
 
-Copy the `NameplateOnHover` folder into:
+Copy the `NameplatesOnHover` folder into:
 
 ```
 World of Warcraft\_forever_\Interface\AddOns\
@@ -30,7 +30,8 @@ World of Warcraft\_forever_\Interface\AddOns\
 
 ## Usage
 
-- `/noh` opens the settings. You can also find them under **Options → AddOns → Nameplate on Hover**.
+- `/noh` opens the settings. You can also find them under **Options → AddOns → Nameplates on Hover (NOH)**.
+- **Pop Out** (top right of the settings) moves the settings into their own window that you can move and resize. **Dock** in that window puts them back. While popped out, `/noh` and the minimap button open the window, and the Options page has a button that opens it.
 - **On / off**: right-click the minimap button, `/noh toggle` (or `/noh on`, `/noh off`), or a key you set under **Options → Keybindings → AddOns**.
 - **Minimap button**: left-click opens the settings, right-click turns the add-on on or off, and dragging moves it round the map. It reads "NOH" in gold, grey while the add-on is off. The **Minimap Button** checkbox on the settings page (or `/noh minimap`) hides or shows it.
 - `/noh debug` prints what the add-on sees for the unit under your mouse.
@@ -40,10 +41,6 @@ World of Warcraft\_forever_\Interface\AddOns\
 
 - **Modifier Keys**: Shift, Ctl and Alt checkboxes, all off by default. The plate only shows while every ticked key is held.
 - **Reveal For**: the unit types that get the plate.
-- **Always Revealed: Friends / Guild / Group / Raid Subgroup**: people in a ticked group get the plate even if their unit type is unticked above. Friends means your friends list and Battle.net friends. Group means everyone in your party or raid. Raid Subgroup means only your own group of five in a raid, for healers looking after their group; it's greyed out while Group is ticked, since that already includes them. All are on by default.
-  - Each group has a dropdown: **Target Hover** (just the member you hover; the default), **Group Hover** (hovering a member shows every nearby member's nameplate) or **All Always On** (nearby members always have theirs). The last two switch the game's Always Show Nameplates on while someone in that group is online, outside dungeons and raids, and show other units' names in place of their nameplates. NOH puts the setting back when it stops, and on logout.
-- **Always Ignored: Raids / Dungeons / Towns / Combat** (all off by default): no plate in a ticked place. Towns means anywhere the game counts as resting (cities and inns).
-- **Override Behavior: People Win / Places Win** (People Win by default): decides what happens when someone ticked under Always Revealed is hovered in a place ticked under Always Ignored. People Win: they still get the plate there. Places Win: no plate. It's greyed out until both boxes have a tick.
   - Friendly Players
   - Friendly Pets & Minions
   - Friendly NPCs
@@ -51,6 +48,12 @@ World of Warcraft\_forever_\Interface\AddOns\
   - Enemy Players
   - Enemy Pets & Minions
   - Enemy NPCs
+- **Groups: Friends / Guild Members / Group Members / Raid Subgroup**: people in a ticked group get the plate even if their unit type is unticked above. Friends means your friends list and Battle.net friends. Group Members means everyone in your party or raid. Raid Subgroup means only your own group of five in a raid, for healers looking after their group. Ticking Group Members unticks Raid Subgroup and the other way round, since it already includes them; the unticked one is crossed out. All but Raid Subgroup are on by default.
+  - **Always Show**, a checkbox at the right of the title, applies to every ticked group. Off (the default): hovering a member shows every nearby member's nameplate. On: nearby members always have theirs. Either way, NOH switches the game's Always Show Nameplates on while someone in a ticked group is online, outside dungeons and raids, and shows other units' names in place of their nameplates. NOH puts the setting back when it stops, and on logout.
+  - **Sparkles**: a ticked group has a little cluster of stars at the far right of its row. Click it to turn that group's sparkles on or off (Friends on by default, the others off). While on, the stars and the group's checkbox are in its colour (Friends magenta, Guild Members green, Group Members cyan, Raid Subgroup the raid orange), and sparkles in that colour circle the plate of any member NOH shows you: the plate at your cursor, your target's nameplate, and their nameplates when Groups reveals them. Someone in several groups gets all their colours in the one ring of sparkles, shared out equally.
+- **Ignored: Raids / Dungeons / Towns / Combat** (all off by default): no plate in a ticked place. Towns means anywhere the game counts as resting (cities and inns).
+- **Override Behavior: People Win / Places Win** (People Win by default): decides what happens when someone ticked under Groups is hovered in a place ticked under Ignored. People Win: they still get the plate there. Places Win: no plate. It's greyed out until both boxes have a tick.
+- **Glow**: how the group sparkles look. **Speed** is a slider from 1 (slow) to 5 (fast), 3 by default. **Style** shows each look (Stars, Dots or Ping, Dots by default; Ping sends outlines of the plate rippling outwards like sonar) running round a sample nameplate; click one to choose it. The chosen one has a gold border.
 
 ## Group line
 

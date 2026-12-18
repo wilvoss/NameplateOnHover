@@ -845,17 +845,28 @@ local function PreviewColors() return ns.PreviewSparkleColors() end
 -- The Glow box's looks, side by side: each just a small sample plate (a name over a bar) with that
 -- look's sparkle running round it. Clicking a sample picks it; the chosen one has a gold border
 -- and a lighter background, and the others light up a little under the mouse.
-local PREVIEW_HEIGHT = 84 -- room for the Ping waves at their widest (23 px out from the plate) and a margin
+local PREVIEW_PLATE_WIDTH, PREVIEW_PLATE_HEIGHT = 96, 23 -- the sample plate: bar, name and the gap
+local PREVIEW_MARGIN = 6 -- px between a sample's glow at its widest and its card's edge
 local PREVIEW_GAP = 12
+
+-- How big a card must be for every look's glow to stay inside it: all cards are the same size,
+-- set by the look that reaches furthest.
+local function PreviewCardSize()
+    local reach = 0
+    for _, style in ipairs(ns.SPARKLE_STYLES) do reach = math.max(reach, ns.SparkleReach(style.key)) end
+    local edge = 2 * (reach + PREVIEW_MARGIN)
+    return PREVIEW_PLATE_WIDTH + edge, PREVIEW_PLATE_HEIGHT + edge
+end
 local CHOSEN_BORDER = { 1, 0.82, 0 } -- the game's gold
 
 local function AddStylePicker()
     local db = ns.db
-    local row = AddRow(PREVIEW_HEIGHT)
+    local minWidth, cardHeight = PreviewCardSize()
+    local row = AddRow(cardHeight)
     local cards = {}
     for _, style in ipairs(ns.SPARKLE_STYLES) do
         local card = CreateFrame("Frame", nil, row)
-        card:SetHeight(PREVIEW_HEIGHT)
+        card:SetHeight(cardHeight)
         local bg = card:CreateTexture(nil, "BACKGROUND")
         bg:SetAllPoints()
         -- A 1 px border, shown on the chosen look.
@@ -872,13 +883,13 @@ local function AddStylePicker()
 
         -- The sample plate, in the middle of the card.
         local bar = card:CreateTexture(nil, "ARTWORK")
-        bar:SetSize(96, 8)
+        bar:SetSize(PREVIEW_PLATE_WIDTH, 8)
         bar:SetPoint("CENTER", card, "CENTER", 0, -7)
         bar:SetColorTexture(0.12, 0.12, 0.14, 1)
         local fill = card:CreateTexture(nil, "ARTWORK", nil, 1)
         fill:SetPoint("TOPLEFT", bar, "TOPLEFT")
         fill:SetPoint("BOTTOMLEFT", bar, "BOTTOMLEFT")
-        fill:SetWidth(96 * 0.7)
+        fill:SetWidth(PREVIEW_PLATE_WIDTH * 0.7)
         fill:SetColorTexture(0.55, 0.55, 0.6, 1)
         local name = card:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
         name:SetPoint("BOTTOM", bar, "TOP", 0, 3)
@@ -913,13 +924,22 @@ local function AddStylePicker()
             sparkle:SetAlpha(PageEnabled() and 1 or 0.35)
         end
     end
+    -- As many cards to a line as fit without a glow running past its card's sides; the rest wrap
+    -- onto more lines.
     row.OnWidth = function(width)
-        local cardWidth = (width - PREVIEW_GAP * (#cards - 1)) / #cards
+        local columns = math.floor((width + PREVIEW_GAP) / (minWidth + PREVIEW_GAP))
+        columns = math.max(1, math.min(#cards, columns))
+        local lines = math.ceil(#cards / columns)
+        columns = math.ceil(#cards / lines) -- evened out: 2 and 2 rather than 3 and 1
+        local cardWidth = (width - PREVIEW_GAP * (columns - 1)) / columns
         for i, card in ipairs(cards) do
+            local column, line = (i - 1) % columns, math.floor((i - 1) / columns)
             card:ClearAllPoints()
-            card:SetPoint("TOPLEFT", row, "TOPLEFT", (i - 1) * (cardWidth + PREVIEW_GAP), 0)
+            card:SetPoint("TOPLEFT", row, "TOPLEFT", column * (cardWidth + PREVIEW_GAP),
+                -line * (cardHeight + PREVIEW_GAP))
             card:SetWidth(cardWidth)
         end
+        row:SetHeight(lines * cardHeight + (lines - 1) * PREVIEW_GAP)
     end
 end
 

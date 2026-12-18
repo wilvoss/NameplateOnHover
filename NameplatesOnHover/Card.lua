@@ -91,10 +91,10 @@ local SPARK_COUNT = 40     -- sparks in the ring (as many as four rings of ten h
 local SPARK_ALPHA = 0.9
 local SPARK_PAD = 5        -- px outside the covered region
 ns.SPARK_TARGET_PAD = 10  -- px outside your target's game plate, clear of its selection border
-local PING_WAVES = 3       -- waves at a time (at least; rounded up so the colours share equally)
-local PING_DISTANCE = 16   -- px a wave grows outwards before it has faded away
-local PING_LINE = 2        -- px, the line's thickness
-local PING_SPEED = 0.4     -- a wave takes this share of the sparks' lap time
+local PING_WAVES = 8      -- waves at a time, however many colours; each new wave takes the next colour
+local PING_DISTANCE = 24   -- px a wave grows outwards before it has faded away
+local PING_LINE = 1        -- px, the line's thickness
+local PING_SPEED = 0.6     -- a wave takes this share of the sparks' lap time
 local PING_FADE_IN = 0.12  -- share of a wave's life spent fading in (while it already grows)
 local PING_CYCLE = 1.8     -- a wave's cycle is this many times its life; the rest is a pause before it starts again
 
@@ -105,6 +105,8 @@ ns.SPARKLE_STYLES = {
     { key = "dots", label = "Dots", texture = "Interface\\CHARACTERFRAME\\TempPortraitAlphaMask",
       sizes = { 4, 3, 4, 3, 3, 4, 3, 4, 4, 3 } },
     { key = "ping", label = "Ping", ping = true },
+    -- The ping run backwards: waves close in from outside and vanish at the plate's edge.
+    { key = "collapse", label = "Collapse", ping = true, reverse = true },
 }
 local STYLE_BY_KEY = {}
 for _, style in ipairs(ns.SPARKLE_STYLES) do STYLE_BY_KEY[style.key] = style end
@@ -131,14 +133,30 @@ local function PlaceOnEdge(width, height, t)
     return width - (d - height), 0
 end
 
+-- The next colour in turn for a wave that is starting, from the colours last given to Cover.
+local function NextColor(self)
+    self.colorTurn = self.colorTurn % #self.colors + 1
+    return self.colors[self.colorTurn]
+end
+
+local PaintWave -- below
+
 local function SparkleUpdate(self, elapsed)
     self.clock = self.clock + elapsed
     if self.style.ping then
         -- Each wave grows from the edge outwards and fades, then starts again at the edge.
         self.lap = (self.lap + elapsed / (Period() * PING_SPEED * PING_CYCLE)) % 1
         for _, wave in ipairs(self.activeWaves) do
-            local progress = ((self.lap + wave.offset) % 1) * PING_CYCLE
+            local cycle = (self.lap + wave.offset) % 1
+            -- Starting again: it takes the next colour, so added or removed colours come in and go
+            -- out with new waves.
+            if wave.cycle and cycle < wave.cycle then PaintWave(wave, NextColor(self)) end
+            wave.cycle = cycle
+            local progress = cycle * PING_CYCLE
             if progress >= 1 then progress = 1 end -- waiting to start again: faded out at its widest
+            -- Collapse plays the same wave backwards in time: it fades in far out, brightens as it
+            -- closes in, and fades out quickly at the edge.
+            if self.style.reverse then progress = 1 - progress end
             local grow = progress * PING_DISTANCE
             wave:ClearAllPoints()
             wave:SetPoint("TOPLEFT", self, "TOPLEFT", -grow, grow)
@@ -174,25 +192,84 @@ local function ApplyStyle(self)
     end
 end
 
--- One ping wave: an outline of four lines, drawn inside its own frame's edge.
+-- One ping wave: an outline drawn inside its own frame's edge. Each side is a solid line with a
+-- soft 1 px fade on either side, and none of it snaps to the pixel grid: a hard 1 px line jumps
+-- from pixel to pixel as the wave grows by fractions of one, and comes and goes at UI scales
+-- under 1, which flickers. The fades blend the line smoothly across pixels instead.
+local PING_FEATHER = 1 -- px of fade on each side of the line
+local PING_SIDES = {
+    -- side, the two corners it runs between, the gradient's direction, and whether the
+    -- gradient's first colour (bottom or left) is on the outside.
+    { "TOP", "TOPLEFT", "TOPRIGHT", "VERTICAL", false },
+    { "BOTTOM", "BOTTOMLEFT", "BOTTOMRIGHT", "VERTICAL", true },
+    { "LEFT", "TOPLEFT", "BOTTOMLEFT", "HORIZONTAL", true },
+    { "RIGHT", "TOPRIGHT", "BOTTOMRIGHT", "HORIZONTAL", false },
+}
+
 local function NewWave(self)
     local wave = CreateFrame("Frame", nil, self)
-    wave.edges = {}
-    for _, side in ipairs({ { "TOPLEFT", "TOPRIGHT" }, { "BOTTOMLEFT", "BOTTOMRIGHT" },
-            { "TOPLEFT", "BOTTOMLEFT" }, { "TOPRIGHT", "BOTTOMRIGHT" } }) do
-        local edge = wave:CreateTexture(nil, "OVERLAY")
-        edge:SetPoint(side[1])
-        edge:SetPoint(side[2])
-        if side[1]:sub(1, 3) == side[2]:sub(1, 3) then edge:SetHeight(PING_LINE) else edge:SetWidth(PING_LINE) end
-        wave.edges[#wave.edges + 1] = edge
+    wave.strips = {}
+    for _, side in ipairs(PING_SIDES) do
+        local name, cornerA, cornerB, orientation, outsideFirst = unpack(side)
+        local across = orientation == "VERTICAL" -- top and bottom run across the full width
+        -- From the outside in: the outer fade, the line, the inner fade.
+        local offset = 0
+        for _, part in ipairs({ { "out", PING_FEATHER }, { "line", PING_LINE }, { "in", PING_FEATHER } }) do
+            local kind, width = part[1], part[2]
+            local strip = wave:CreateTexture(nil, "OVERLAY")
+            strip:SetTexture("Interface\\Buttons\\WHITE8X8")
+            if strip.SetSnapToPixelGrid then
+                strip:SetSnapToPixelGrid(false)
+                strip:SetTexelSnappingBias(0)
+            end
+            -- Each part is a ring of its own, offset in from the wave's edge on all four sides,
+            -- so the sides meet squarely at the corners: the top and bottom run the ring's full
+            -- width, and the left and right fit between them, neither poking out nor leaving a
+            -- gap.
+            local left = cornerA:find("LEFT") and 1 or -1  -- inwards across
+            local top = cornerA:find("TOP") and -1 or 1    -- inwards down or up
+            local endA, endB = 0, 0
+            if not across then endA, endB = -(offset + width), offset + width end
+            local xA = left * offset
+            local yA = across and top * offset or endA
+            local xB = across and -offset or left * offset
+            local yB = across and top * offset or endB
+            strip:SetPoint(cornerA, wave, cornerA, xA, yA)
+            strip:SetPoint(cornerB, wave, cornerB, xB, yB)
+            if across then strip:SetHeight(width) else strip:SetWidth(width) end
+            strip.orientation = orientation
+            -- Which end of the gradient is clear: the outside one for the outer fade, the inside
+            -- one for the inner fade; neither for the line.
+            if kind == "out" then strip.clearFirst = outsideFirst
+            elseif kind == "in" then strip.clearFirst = not outsideFirst end
+            wave.strips[#wave.strips + 1] = strip
+            offset = offset + width
+        end
     end
     wave:Hide()
     return wave
 end
 
+-- Colours a wave's strips, if the colour has changed.
+function PaintWave(wave, color)
+    if wave.color == color then return end
+    wave.color = color
+    local r, g, b = color[1], color[2], color[3]
+    local solid, clear = CreateColor(r, g, b, 1), CreateColor(r, g, b, 0)
+    for _, strip in ipairs(wave.strips) do
+        if strip.clearFirst == nil then
+            strip:SetVertexColor(r, g, b, 1)
+        elseif strip.clearFirst then
+            strip:SetGradient(strip.orientation, clear, solid)
+        else
+            strip:SetGradient(strip.orientation, solid, clear)
+        end
+    end
+end
+
 -- Puts the glow round region in colors ({ { r, g, b }, ... }), shared out equally: the ring uses
--- the most sparks up to SPARK_COUNT that divide evenly (39 for three colours); the ping, enough
--- waves for each colour to have the same number. pad: px outside region (SPARK_PAD unless given).
+-- the most sparks up to SPARK_COUNT that divide evenly (39 for three colours); the ping, always
+-- PING_WAVES waves, each taking the next colour as it starts. pad: px outside region (SPARK_PAD unless given).
 local function SparkleCover(self, region, colors, pad)
     pad = pad or SPARK_PAD
     ApplyStyle(self)
@@ -201,7 +278,15 @@ local function SparkleCover(self, region, colors, pad)
     self:SetPoint("BOTTOMRIGHT", region, "BOTTOMRIGHT", pad, -pad)
     local n = math.max(1, #colors)
     local ping = self.style.ping
-    local count = ping and n * math.ceil(PING_WAVES / n) or SPARK_COUNT - SPARK_COUNT % n
+    local count = ping and PING_WAVES or SPARK_COUNT - SPARK_COUNT % n
+    -- A different set of colours from last time (a sparkle switched on or off): every wave is
+    -- coloured again at once, rather than waiting for the old colours to fade out.
+    local changed = not self.colors or #self.colors ~= #colors
+    for i = 1, #colors do
+        if changed then break end
+        changed = self.colors[i] ~= colors[i]
+    end
+    if changed then self.colors, self.colorTurn = { unpack(colors) }, 0 end
     wipe(self.active)
     wipe(self.activeWaves)
     for i, spark in ipairs(self.sparks) do
@@ -215,6 +300,7 @@ local function SparkleCover(self, region, colors, pad)
             spark:Hide()
         end
     end
+    local fresh = {} -- new waves, still to be coloured
     for i = 1, math.max(ping and count or 0, #self.waves) do
         local wave = self.waves[i]
         if ping and i <= count then
@@ -222,16 +308,30 @@ local function SparkleCover(self, region, colors, pad)
                 wave = NewWave(self)
                 self.waves[i] = wave
             end
-            local color = colors[(i - 1) % n + 1]
             wave.offset = (i - 1) / count
-            for _, edge in ipairs(wave.edges) do edge:SetColorTexture(color[1], color[2], color[3], 1) end
+            if changed or not wave.color then fresh[#fresh + 1] = wave end
             wave:Show()
             self.activeWaves[#self.activeWaves + 1] = wave
         elseif wave then
             wave:Hide()
         end
     end
+    -- Coloured in turn (new waves, or all of them when the colours changed) from the furthest out (the next to start again) to the nearest, so the
+    -- colours keep their order as the waves come round.
+    table.sort(fresh, function(a, b) return (self.lap + a.offset) % 1 > (self.lap + b.offset) % 1 end)
+    for _, wave in ipairs(fresh) do PaintWave(wave, NextColor(self)) end
     self:Show()
+end
+
+-- How far past the covered region a look draws at most, in px (with the usual pad): the ping's
+-- waves at their furthest, or half the biggest spark. The settings page sizes its previews by it.
+function ns.SparkleReach(styleKey)
+    local style = STYLE_BY_KEY[styleKey]
+    if not style then return SPARK_PAD end
+    if style.ping then return SPARK_PAD + PING_DISTANCE end
+    local biggest = 0
+    for _, size in ipairs(style.sizes or {}) do biggest = math.max(biggest, size) end
+    return SPARK_PAD + biggest / 2
 end
 
 -- fixedStyle: a look's key, to always use that one (the settings page's previews); otherwise it
@@ -241,6 +341,7 @@ function ns.NewSparkle(parent, fixedStyle)
     frame:EnableMouse(false)
     frame.clock = math.random() * 10 -- so plates side by side don't sparkle in step
     frame.lap = math.random()
+    frame.colorTurn = 0
     frame.fixedStyle = fixedStyle
     frame.sparks, frame.active = {}, {}
     frame.waves, frame.activeWaves = {}, {}

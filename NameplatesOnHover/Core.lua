@@ -34,7 +34,7 @@ ns.RELATIONSHIPS = {
       sparkleTooltip = "Green sparkles circle the nameplates NOH shows for your guild members." },
     { key = "party",   label = "Group Members", short = "Group",
       tooltip = "Everyone in your party or raid.",
-      sparkle = { 0.4, 0.9, 1 }, sparkleTitle = "Group Sparkle",
+      sparkle = { 0.5, 0.85, 1 }, sparkleTitle = "Group Sparkle",
       sparkleTooltip = "Cyan sparkles circle the nameplates NOH shows for everyone in your party or raid." },
     { key = "raid",    label = "Raid Subgroup", short = "Subgroup", coveredBy = "party",
       tooltip = "Only your own group of five in a raid. Ticking it unticks Group Members, and "

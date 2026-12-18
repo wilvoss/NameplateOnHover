@@ -140,6 +140,8 @@ ns.SPARKLE_STYLES = {
     { key = "flames", label = "Flames", flames = true },
     -- A light sweeping side to side just above the plate, with a fading trail (see RiderUpdate).
     { key = "rider", label = "Rider", rider = true },
+    -- Little stars blinking in and out round the plate, each a new one (see SparklesUpdate).
+    { key = "sparkles", label = "Sparkles", sparkles = true, isolate = true },
 }
 
 -- Rider: one light running back and forth along a faint track just above the plate, easing into
@@ -153,6 +155,18 @@ local RIDER_TRAIL_STEP = 0.012 -- share of a there-and-back between copies
 local RIDER_SPEED = 0.2      -- a there-and-back takes this share of the sparks' lap time
 local RIDER_TRACK_ALPHA = 0.18 -- the faint line it runs along, at its brightest
 local RIDER_TRACK_FADE = 0.3   -- share of the line at each end that fades out to nothing
+
+-- Sparkles: little stars that blink in and out round the plate, each one new, in a new place:
+-- none is shown twice. As many at a time as fit the plate's size (one for every
+-- SPARKLES_SPACING px round it), each lasting a little while (SPARKLES_LIFE of the Speed
+-- slider's lap, give or take), the colours taking turns.
+local SPARKLES_TEXTURE = "Interface\\Cooldown\\star4"
+local SPARKLES_SPACING = 22     -- px of the ring for each star showing at once
+local SPARKLES_MIN, SPARKLES_MAX = 6, 40
+local SPARKLES_LIFE = 0.11      -- a star lasts this share of the lap (about 0.9 s at Speed 3)
+local SPARKLES_LIFE_SPREAD = 0.5 -- give or take this share of that
+local SPARKLES_SIZE_MIN, SPARKLES_SIZE_MAX = 7, 13 -- px, at its brightest
+local SPARKLES_JITTER = 4       -- px it may land off the ring, in or out
 local STYLE_BY_KEY = {}
 for _, style in ipairs(ns.SPARKLE_STYLES) do STYLE_BY_KEY[style.key] = style end
 ns.DEFAULT_SPARKLE_STYLE = "dots"
@@ -573,6 +587,94 @@ local function RiderUpdate(self, elapsed)
     end
 end
 
+-- One Sparkles star: a four-pointed star in its colour with a near-white glint at its heart, like
+-- a magic wand's sparkle.
+local function NewTwinkle(self)
+    local star = self:CreateTexture(nil, "OVERLAY", nil, 1)
+    star:SetTexture(SPARKLES_TEXTURE)
+    star:SetBlendMode("ADD")
+    local glint = self:CreateTexture(nil, "OVERLAY", nil, 2)
+    glint:SetTexture(SPARKLES_TEXTURE)
+    glint:SetBlendMode("ADD")
+    star:Hide()
+    glint:Hide()
+    return { star = star, glint = glint }
+end
+
+-- Starts a star afresh: a new place round the ring (and a little in or out), size, turn,
+-- lifetime and colour. age: how far into its life it starts (so the first ones don't all start
+-- together).
+local function SpawnTwinkle(self, twinkle, width, height, age)
+    local x, y = PlaceOnEdge(width, height, math.random())
+    twinkle.x = x + (math.random() * 2 - 1) * SPARKLES_JITTER
+    twinkle.y = y + (math.random() * 2 - 1) * SPARKLES_JITTER
+    twinkle.size = SPARKLES_SIZE_MIN + math.random() * (SPARKLES_SIZE_MAX - SPARKLES_SIZE_MIN)
+    twinkle.turn = math.random() * math.pi / 2        -- a four-pointed star repeats every quarter turn
+    twinkle.spin = (math.random() < 0.5 and -1 or 1) * (0.6 + math.random() * 0.6) -- radians over its life
+    local life = Period(self.style.key) * SPARKLES_LIFE
+    twinkle.life = life * (1 + (math.random() * 2 - 1) * SPARKLES_LIFE_SPREAD)
+    twinkle.age = (age or 0) * twinkle.life
+    local color = NextColor(self)
+    twinkle.star:SetVertexColor(color[1], color[2], color[3])
+    twinkle.glint:SetVertexColor(0.75 + 0.25 * color[1], 0.75 + 0.25 * color[2], 0.75 + 0.25 * color[3])
+end
+
+local function ShowSparkles(self, shown)
+    for _, twinkle in ipairs(self.twinkles or {}) do
+        if not shown then
+            twinkle.star:Hide()
+            twinkle.glint:Hide()
+            twinkle.age = nil -- respawned when shown again
+        end
+    end
+end
+
+local function SparklesUpdate(self, elapsed)
+    local ok, width, height = pcall(self.GetSize, self)
+    width, height = ok and PlainNumber(width), ok and PlainNumber(height)
+    if not width or not height or not self.colors or not self.colors[1] then return end
+    self.twinkles = self.twinkles or {}
+    local count = math.floor(2 * (width + height) / SPARKLES_SPACING + 0.5)
+    count = math.max(SPARKLES_MIN, math.min(SPARKLES_MAX, count))
+    for i = 1, math.max(count, #self.twinkles) do
+        local twinkle = self.twinkles[i]
+        if i <= count then
+            if not twinkle then
+                twinkle = NewTwinkle(self)
+                self.twinkles[i] = twinkle
+            end
+            if not twinkle.age then
+                SpawnTwinkle(self, twinkle, width, height, math.random())
+            else
+                twinkle.age = twinkle.age + elapsed
+                if twinkle.age >= twinkle.life then SpawnTwinkle(self, twinkle, width, height) end
+            end
+            -- Pops in quickly, then shrinks and fades away more slowly, turning a little.
+            local t = twinkle.age / twinkle.life
+            local grow = t < 0.25 and (t / 0.25) or (1 - (t - 0.25) / 0.75)
+            grow = grow * grow * (3 - 2 * grow) -- eased
+            local size = twinkle.size * (0.2 + 0.8 * grow)
+            local rotation = twinkle.turn + twinkle.spin * t
+            twinkle.star:SetSize(size, size)
+            twinkle.star:SetPoint("CENTER", self, "BOTTOMLEFT", twinkle.x, twinkle.y)
+            if twinkle.star.SetRotation then twinkle.star:SetRotation(rotation) end
+            twinkle.star:SetAlpha(grow)
+            twinkle.star:Show()
+            twinkle.glint:SetSize(size * 0.45, size * 0.45)
+            twinkle.glint:SetPoint("CENTER", self, "BOTTOMLEFT", twinkle.x, twinkle.y)
+            if twinkle.glint.SetRotation then -- crossed with the star: an eight-pointed glint
+                twinkle.glint:SetRotation(rotation + math.pi / 4)
+            end
+            twinkle.glint:SetAlpha(grow * grow)
+            twinkle.glint:Show()
+        elseif twinkle then
+            twinkle.star:Hide()
+            twinkle.glint:Hide()
+            twinkle.age = nil
+        end
+    end
+end
+
 local function SparkleUpdate(self, elapsed)
     self.clock = self.clock + elapsed
     -- The Intensity slider, read each frame so moving it shows at once; alphaScale: the settings
@@ -581,6 +683,7 @@ local function SparkleUpdate(self, elapsed)
     if self.style.fire then return FireUpdate(self, elapsed) end
     if self.style.flames then return FlamesUpdate(self, elapsed) end
     if self.style.rider then return RiderUpdate(self, elapsed) end
+    if self.style.sparkles then return SparklesUpdate(self, elapsed) end
     if self.style.ping then
         -- Each wave grows from the edge outwards and fades, then starts again at the edge.
         self.lap = (self.lap + elapsed / (Period(self.style.key) * PING_SPEED * PING_CYCLE)) % 1
@@ -627,7 +730,7 @@ local function ApplyStyle(self)
     local style = STYLE_BY_KEY[key] or STYLE_BY_KEY[ns.DEFAULT_SPARKLE_STYLE]
     if self.style == style then return end
     self.style = style
-    if style.ping or style.fire or style.flames or style.rider then return end
+    if style.ping or style.fire or style.flames or style.rider or style.sparkles then return end
     for i, spark in ipairs(self.sparks) do
         spark:SetTexture(style.texture)
         local size = style.sizes[(i - 1) % #style.sizes + 1]
@@ -741,8 +844,9 @@ local function SparkleCover(self, region, colors, pad, bar)
             and #self.active % n == 0 then
         count = #self.active
     end
-    LaySparks(self, (ping or fire or flames or rider) and 0 or count)
+    LaySparks(self, (ping or fire or flames or rider or self.style.sparkles) and 0 or count)
     ShowRider(self, rider and true or false)
+    ShowSparkles(self, self.style.sparkles and true or false)
     local fresh = {} -- new waves, still to be coloured
     for i = 1, math.max(ping and count or 0, #self.waves) do
         local wave = self.waves[i]
@@ -807,6 +911,7 @@ function ns.SparkleReach(styleKey)
     if style.fire then return SPARK_PAD + FIRE_SIZE * (1 + FIRE_DEPTH) / 2 end
     if style.flames then return SPARK_PAD + FLAME_HEIGHT + FLAME_SIZE / 2 end
     if style.rider then return math.max(SPARK_PAD, RIDER_GAP + RIDER_HEIGHT) end
+    if style.sparkles then return SPARK_PAD + SPARKLES_JITTER + SPARKLES_SIZE_MAX / 2 end
     local biggest = 0
     for _, size in ipairs(style.sizes or {}) do biggest = math.max(biggest, size) end
     return SPARK_PAD + biggest / 2

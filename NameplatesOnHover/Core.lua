@@ -23,14 +23,85 @@ ns.CATEGORIES = {
 -- raid). Until 2026-12-18 it was Group Members (your party or your whole raid), with a separate
 -- Raid Subgroup ("raid") tied to it; the two were merged.
 -- sparkle: the colour of the stars circling a member's plate (see ns.SparkleColors).
+-- colorblind: the colour used instead when the game's colour-blind settings are on (see
+-- ns.GlowColor): redgreen for Colorblind Mode or the Protanopia or Deuteranopia filter, tritan for
+-- the Tritanopia filter. Each set is three colours told apart by that kind of colour blindness:
+-- orange, white and blue for red-green (magenta, green and blue run together there); red, white
+-- and cyan for blue-yellow (green and blue run together there).
 ns.RELATIONSHIPS = {
     { key = "friends", label = "Friends", short = "Friend",
-      sparkle = { 1, 0.35, 1 } },
+      sparkle = { 1, 0.35, 1 },
+      colorblind = { redgreen = { 1, 0.55, 0.1 }, tritan = { 1, 0.3, 0.4 } } },
     { key = "guild",   label = "Guild Members", short = "Guild",
-      sparkle = { 0.3, 1, 0.4 } },
+      sparkle = { 0.3, 1, 0.4 },
+      colorblind = { redgreen = { 0.95, 0.95, 0.95 }, tritan = { 0.95, 0.95, 0.95 } } },
     { key = "party",   label = "Party Members", short = "Party",
-      sparkle = { 0.15, 0.7, 1 } },
+      sparkle = { 0.15, 0.7, 1 },
+      colorblind = { redgreen = { 0.25, 0.55, 1 }, tritan = { 0.2, 0.85, 0.9 } } },
 }
+
+-- Which colour-blind palette the game's Accessibility settings call for: "redgreen" while
+-- Colorblind Mode (colorblindMode) is on, else nil for the usual colours. The Colorblind Filter
+-- is ignored (the user's choice, 2026-12-18): it already corrects colours across the whole
+-- screen. (The tritan sets above are unused for now; the item-quality colours come first anyway.)
+function ns.ColorblindKind()
+    local okMode, mode = pcall(GetCVarBool, "colorblindMode")
+    if okMode and mode == true then return "redgreen" end
+    return nil
+end
+
+-- With the colour-blind settings on, each group takes an item-quality colour, which players can
+-- adjust in the game's Accessibility settings (the user's mapping): Guild Uncommon, Friends Epic,
+-- Party Rare. The colorblind sets above are the fallback if those colours can't be read.
+local GLOW_QUALITY = { guild = 2, friends = 4, party = 3 } -- Enum.ItemQuality: 2 Uncommon, 3 Rare, 4 Epic
+
+-- An item quality's colour as r, g, b (the player's adjusted one where the game has those), or nil.
+local function QualityRGB(quality)
+    local function Clean(r, g, b)
+        if type(r) == "number" and type(g) == "number" and type(b) == "number" then return r, g, b end
+    end
+    local ok, r, g, b = pcall(function()
+        if ColorManager and ColorManager.GetColorDataForItemQuality then
+            local data = ColorManager.GetColorDataForItemQuality(quality)
+            if data and data.color then return data.color:GetRGB() end
+        end
+    end)
+    if ok and Clean(r, g, b) then return r, g, b end
+    ok, r, g, b = pcall(function()
+        if C_Item and C_Item.GetItemQualityColor then return C_Item.GetItemQualityColor(quality) end
+        return GetItemQualityColor(quality)
+    end)
+    if ok and Clean(r, g, b) then return r, g, b end
+    ok, r, g, b = pcall(function()
+        local color = ITEM_QUALITY_COLORS[quality]
+        return color.r, color.g, color.b
+    end)
+    if ok and Clean(r, g, b) then return r, g, b end
+    return nil
+end
+
+-- Kept per quality and replaced only when its colour changes, so a glow (which compares colour
+-- tables) notices a change but isn't repainted every check.
+local qualityColors = {}
+local function QualityColor(quality)
+    local r, g, b = QualityRGB(quality)
+    if not r then return nil end
+    local color = qualityColors[quality]
+    if not color or color[1] ~= r or color[2] ~= g or color[3] ~= b then
+        color = { r, g, b }
+        qualityColors[quality] = color
+    end
+    return color
+end
+
+-- A group's glow colour ({ r, g, b }), allowing for the game's colour-blind settings. Always one
+-- of the same few tables, so a glow can tell when its colours change.
+function ns.GlowColor(info)
+    local kind = ns.ColorblindKind()
+    if not kind then return info.sparkle end
+    local quality = GLOW_QUALITY[info.key]
+    return (quality and QualityColor(quality)) or (info.colorblind and info.colorblind[kind]) or info.sparkle
+end
 
 -- Modifier keys that can be required for hovering to show the plate.
 ns.MODIFIERS = {
@@ -322,7 +393,7 @@ local testSparkle = false
 -- A group whose glow is on (ticked, sparkle on) is named in its glow colour; the rest, and the
 -- commas, keep the label's own soft blue.
 local function GlowName(info)
-    local color = info.sparkle
+    local color = info.sparkle and ns.GlowColor(info)
     if color and db and db.relationships[info.key] and db.sparkles[info.key] then
         return ("|cff%02x%02x%02x%s|r"):format(color[1] * 255, color[2] * 255, color[3] * 255, info.short)
     end
@@ -404,7 +475,7 @@ end
 
 function ns.PreviewSparkleColors()
     local colors = {}
-    for _, info in ipairs(ns.PreviewGroups()) do colors[#colors + 1] = info.sparkle end
+    for _, info in ipairs(ns.PreviewGroups()) do colors[#colors + 1] = ns.GlowColor(info) end
     return #colors > 0 and colors or nil
 end
 
@@ -418,7 +489,7 @@ function ns.SparkleColors(unit, isMember)
         if info and info.sparkle and db.relationships[key] and db.sparkles[key] then
             local member
             if isMember then member = isMember(key) else member = RELATIONSHIP_TESTS[key](unit) end
-            if member then colors[#colors + 1] = info.sparkle end
+            if member then colors[#colors + 1] = ns.GlowColor(info) end
         end
     end
     return #colors > 0 and colors or nil
@@ -745,6 +816,11 @@ events:RegisterEvent("MODIFIER_STATE_CHANGED")
 events:RegisterEvent("PLAYER_REGEN_DISABLED")
 events:RegisterEvent("PLAYER_REGEN_ENABLED")
 events:RegisterEvent("PLAYER_LOGOUT")
+events:RegisterEvent("CVAR_UPDATE") -- the colour-blind settings change the glow colours (ns.GlowColor)
+-- The adjustable item-quality colours (used for the glows with colour-blind settings on); these
+-- events may not exist on every client, so a failure to register is ignored.
+pcall(events.RegisterEvent, events, "COLOR_OVERRIDE_UPDATED")
+pcall(events.RegisterEvent, events, "COLOR_OVERRIDES_RESET")
 
 events:SetScript("OnEvent", function(_, event, arg1)
     if event == "ADDON_LOADED" then
@@ -767,6 +843,13 @@ events:SetScript("OnEvent", function(_, event, arg1)
         else
             print(PREFIX .. "|cffff6666Failed to load v" .. ns.VERSION .. ":|r " .. tostring(err))
         end
+    elseif event == "COLOR_OVERRIDE_UPDATED" or event == "COLOR_OVERRIDES_RESET" then
+        if db and ns.RefreshOptions then pcall(ns.RefreshOptions) end
+    elseif event == "CVAR_UPDATE" then
+        -- Only the colour-blind settings matter here: repaint the settings page (its sparkle
+        -- buttons and previews); plates pick the new colours up on their next check.
+        local name = type(arg1) == "string" and arg1:lower() or ""
+        if name:find("colorblind") and db and ns.RefreshOptions then pcall(ns.RefreshOptions) end
     elseif event == "PLAYER_LOGOUT" then
         -- Also on /reload. Leave the game's settings as they were; the next load switches them on again.
         if db then ns.RestoreTrackerSettings() end

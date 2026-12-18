@@ -832,7 +832,8 @@ local function AddSparkleToggle(row, info)
         local hovered = usable and button:IsMouseOver()
         if on then
             local bright = hovered and 1.15 or 1
-            local r, g, b = info.sparkle[1] * bright, info.sparkle[2] * bright, info.sparkle[3] * bright
+            local color = ns.GlowColor(info)
+            local r, g, b = color[1] * bright, color[2] * bright, color[3] * bright
             for _, star in ipairs(stars) do
                 star:SetVertexColor(math.min(1, r), math.min(1, g), math.min(1, b))
             end

@@ -925,6 +925,8 @@ local function AddCardSliders(card, styleKey)
             number:SetText(value)
             if ns.GetGlowSetting(info.kind, styleKey) ~= value then
                 ns.SetGlowSetting(info.kind, styleKey, value)
+                -- Intensity can change how far a glow reaches (Fire, Flames): re-fit the cards.
+                if info.kind == "intensity" then RefreshPage() end
             end
         end)
         refreshers[#refreshers + 1] = function()
@@ -975,9 +977,10 @@ local function PreviewCardSize(plateWidth, plateHeight)
     return plateWidth + edge, plateHeight + edge / 2
 end
 local CHOSEN_BORDER = BLUE -- the tooltips' body text blue (was the game's gold)
--- The cards' rounded corners, to match the boxes': how far each pixel row at the top (and, mirrored,
--- the bottom) is cut in from the sides, outermost row first. { 2, 1 } is a radius of about 4 px.
-local CARD_CORNER = { 2, 1 }
+-- The cards' corners: how far each pixel row at the top (and, mirrored, the bottom) is cut in from
+-- the sides, outermost row first. Empty means square corners (the user's request); { 2, 1 } was the
+-- old rounded look, a radius of about 4 px.
+local CARD_CORNER = {}
 
 -- A rounded rectangle filling frame, built from flat strips that never overlap (so a see-through
 -- colour stays even), with a 1 px outline that follows the corners. Returns the fill strips and
@@ -1000,8 +1003,9 @@ local function AddRoundedRect(frame, corner)
         Strip(fills, "BACKGROUND", "BOTTOMLEFT", cut, k - 1, "BOTTOMRIGHT", -cut, k - 1, nil, 1)
     end
     -- Outline: the four straight sides, then the steps round each corner.
-    Strip(edges, "BORDER", "TOPLEFT", corner[1], 0, "TOPRIGHT", -corner[1], 0, nil, 1)
-    Strip(edges, "BORDER", "BOTTOMLEFT", corner[1], 0, "BOTTOMRIGHT", -corner[1], 0, nil, 1)
+    local cut = corner[1] or 0
+    Strip(edges, "BORDER", "TOPLEFT", cut, 0, "TOPRIGHT", -cut, 0, nil, 1)
+    Strip(edges, "BORDER", "BOTTOMLEFT", cut, 0, "BOTTOMRIGHT", -cut, 0, nil, 1)
     Strip(edges, "BORDER", "TOPLEFT", 0, -rows, "BOTTOMLEFT", 0, rows, 1)
     Strip(edges, "BORDER", "TOPRIGHT", 0, -rows, "BOTTOMRIGHT", 0, rows, 1)
     for k = 2, rows do

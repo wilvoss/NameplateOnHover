@@ -94,6 +94,9 @@ ns.SPARK_TARGET_PAD = 10  -- px outside your target's game plate, clear of its s
 local PING_WAVES = 8      -- waves at a time, however many colours; each new wave takes the next colour
 local PING_DISTANCE = 24   -- px a wave grows outwards before it has faded away
 local PING_LINE = 1        -- px, the line's thickness
+local PING_FEATHER = 1     -- px of soft fade on each side of the line (see NewWave)
+local PING_RINGS_BELOW = 3  -- px: lines thinner than this are drawn as fixed rings lit in turn (see StartRings)
+local PING_SPLIT_GAMMA = 0.8 -- brightness curve for a line shared between two rings (see LightRings)
 local PING_SPEED = 0.6     -- a wave takes this share of the sparks' lap time
 local PING_FADE_IN = 0.12  -- share of a wave's life spent fading in (while it already grows)
 local PING_CYCLE = 1.8     -- a wave's cycle is this many times its life; the rest is a pause before it starts again
@@ -122,26 +125,30 @@ local FLAME_SPACING = 1.5    -- px of plate for each ember
 local FLAME_MIN, FLAME_MAX = 26, 120 -- embers at the least and most
 local FLAME_SPEED = 0.1      -- an ember lives this share of the sparks' lap time
 local FLAME_WAVER = 1.5      -- px it sways sideways as it drifts
+local FLAME_FAN = 0.3        -- share of the plate's width the embers fan out (or in) by at the top, per step of spread
+local FLAME_TALL = 0.5       -- how much of the spread step goes into their height too (0.7 to 1.5 times as tall)
+local function FlameHeightScale(spread) return 1 + (spread - 1) * FLAME_TALL end
 local FLAME_HOT = 0        -- how near white it starts
 local FLAME_ABOVE = true     -- true: an upright fire rising from the bar's top; false: hanging from its bottom
 
 -- The looks to choose from. Sparks: texture, and sizes repeating round the ring. isolate: keep the
--- plate's cast bar and title clear of the glow (see ns.IsolatePush).
+-- plate's cast bar and title clear of the glow (see ns.IsolatePush). intensity: what the
+-- Intensity slider changes, if not how see-through the glow is (see INTENSITY_SCALES).
 ns.SPARKLE_STYLES = {
     { key = "stars", label = "Stars", texture = "Interface\\Cooldown\\star4",
       sizes = { 10, 7, 10, 7, 7, 10, 7, 10, 10, 7 }, isolate = true },
     { key = "dots", label = "Dots", texture = "Interface\\CHARACTERFRAME\\TempPortraitAlphaMask",
       -- Marching ants: all one size, steady (no twinkle), and fewer, so further apart.
       sizes = { 3 }, steady = true, count = 36, isolate = true },
-    { key = "ping", label = "Ping", ping = true, isolate = true },
+    { key = "ping", label = "Ping", ping = true, isolate = true, intensity = "line" },
     -- The ping run backwards: waves close in from outside and vanish at the plate's edge.
-    { key = "collapse", label = "Collapse", ping = true, reverse = true, isolate = true },
-    { key = "fire", label = "Fire", fire = true },
-    { key = "flames", label = "Flames", flames = true },
+    { key = "collapse", label = "Collapse", ping = true, reverse = true, isolate = true, intensity = "line" },
+    { key = "fire", label = "Fire", fire = true, intensity = "size" },
+    { key = "flames", label = "Flames", flames = true, intensity = "spread" },
     -- A light sweeping side to side just above the plate, with a fading trail (see RiderUpdate).
     { key = "rider", label = "Rider", rider = true },
     -- Little stars blinking in and out round the plate, each a new one (see SparklesUpdate).
-    { key = "sparkles", label = "Sparkles", sparkles = true, isolate = true },
+    { key = "sparkles", label = "Sparkles", sparkles = true, isolate = true, intensity = "count" },
 }
 
 -- Rider: one light running back and forth along a faint track just above the plate, easing into
@@ -162,7 +169,7 @@ local RIDER_TRACK_FADE = 0.3   -- share of the line at each end that fades out t
 -- slider's lap, give or take), the colours taking turns.
 local SPARKLES_TEXTURE = "Interface\\Cooldown\\star4"
 local SPARKLES_SPACING = 22     -- px of the ring for each star showing at once
-local SPARKLES_MIN, SPARKLES_MAX = 6, 40
+local SPARKLES_MIN, SPARKLES_MAX = 4, 72
 local SPARKLES_LIFE = 0.11      -- a star lasts this share of the lap (about 0.9 s at Speed 3)
 local SPARKLES_LIFE_SPREAD = 0.5 -- give or take this share of that
 local SPARKLES_SIZE_MIN, SPARKLES_SIZE_MAX = 7, 13 -- px, at its brightest
@@ -186,12 +193,42 @@ local GLOW_SETTINGS = {
     speed = { "sparkleSpeeds", "sparkleSpeed", ns.DEFAULT_SPARKLE_SPEED },
     intensity = { "sparkleIntensities", "sparkleIntensity", ns.DEFAULT_SPARKLE_INTENSITY },
 }
+-- Looks whose Intensity means something else (style.intensity) change that by a multiplier from
+-- these, picked by the slider, and stay fully opaque. 3, the middle, is the look as it was
+-- designed, and their default; the shared value from before doesn't apply to them.
+local INTENSITY_SCALES = {
+    line = { 1 / 3, 2 / 3, 1, 4 / 3, 5 / 3 }, -- Ping and Collapse: the line's whole width, fades included: 1 to 5 px
+    size = { 0.6, 0.8, 1, 1.25, 1.5 },   -- Fire: the fireballs' size
+    spread = { 0.4, 0.7, 1, 1.5, 2 },    -- Flames: how far they spread sideways as they rise
+    count = { 0.4, 0.7, 1, 1.4, 1.8 },   -- Sparkles: how many at once
+}
+local INTENSITY_SCALE_DEFAULT = 3
+
 function ns.GetGlowSetting(kind, styleKey)
     local info, db = GLOW_SETTINGS[kind], ns.db
     local value = db and type(db[info[1]]) == "table" and tonumber(db[info[1]][styleKey])
+    local style = STYLE_BY_KEY[styleKey]
+    if kind == "intensity" and style and style.intensity then
+        value = value or INTENSITY_SCALE_DEFAULT
+    end
     value = value or (db and tonumber(db[info[2]])) or info[3]
     return math.min(5, math.max(1, math.floor(value + 0.5)))
 end
+
+-- The multiplier a look's Intensity gives its own measure (style.intensity), 1 for the others.
+local function IntensityScale(styleKey)
+    local style = STYLE_BY_KEY[styleKey]
+    local scales = style and style.intensity and INTENSITY_SCALES[style.intensity]
+    return scales and scales[ns.GetGlowSetting("intensity", styleKey)] or 1
+end
+
+-- How far Ping and Collapse waves travel by Intensity, 1 to 5 (and so how far apart the lines
+-- sit): closer for thin lines, further for thick ones, but less than the width changes.
+local PING_DISTANCE_SCALES = { 0.6, 0.8, 1, 1.2, 1.4 }
+local function PingDistanceScale(styleKey)
+    return PING_DISTANCE_SCALES[ns.GetGlowSetting("intensity", styleKey)] or 1
+end
+
 function ns.SetGlowSetting(kind, styleKey, value)
     local info, db = GLOW_SETTINGS[kind], ns.db
     if not db or not styleKey then return end
@@ -199,7 +236,11 @@ function ns.SetGlowSetting(kind, styleKey, value)
     db[info[1]][styleKey] = value
 end
 
+-- How see-through the glow is: by the Intensity slider, unless the look uses it for something
+-- else (then fully opaque).
 local function Intensity(styleKey)
+    local style = STYLE_BY_KEY[styleKey]
+    if style and style.intensity then return 1 end
     return INTENSITY_ALPHAS[ns.GetGlowSetting("intensity", styleKey)]
 end
 
@@ -225,7 +266,7 @@ local function NextColor(self)
     return self.colors[self.colorTurn]
 end
 
-local PaintWave -- below
+local PaintWave, LayoutWave, PixelSize, StartRings, LightRings, FinishRings, HideRings -- below
 
 -- Where a fireball is at t (a share of its run, plus its own offset) on a width x height box:
 -- x along the plate, easing round at the ends; y round it; depth 1 in front, -1 behind.
@@ -283,6 +324,7 @@ local function FireUpdate(self, elapsed)
     local gap = FIRE_TRAIL_LENGTH / copies
     -- Many copies overlap more, so each is dimmer, keeping the trail about as bright.
     local trailAlpha = math.min(1, math.sqrt(FIRE_TRAIL_MIN / copies))
+    local fireSize = FIRE_SIZE * IntensityScale(self.style.key) -- Intensity: the fireballs' size
     for _, ball in ipairs(self.activeBalls) do
         -- A flame's flicker: two quick waves out of step.
         local flicker = 0.85 + 0.15 * math.sin(self.clock * 23 + ball.phase) * math.sin(self.clock * 7)
@@ -296,7 +338,7 @@ local function FireUpdate(self, elapsed)
                 local x, y, depth = FirePoint(width, height, self.lap - (k - 1) * gap, ball.offset, ball.tilt)
                 local near = (depth + 1) / 2                -- 0 behind, 1 in front
                 local fade = 1 - (k - 1) / (copies + 1)    -- the trail thins and fades
-                local size = FIRE_SIZE * (1 + FIRE_DEPTH * depth) * (0.4 + 0.6 * fade)
+                local size = fireSize * (1 + FIRE_DEPTH * depth) * (0.4 + 0.6 * fade)
                 local alpha = (0.25 + 0.75 * near) * fade * flicker
                 part:SetSize(size, size)
                 part:SetPoint("CENTER", self, "BOTTOMLEFT", x, y)
@@ -359,6 +401,9 @@ local function FlamesUpdate(self, elapsed)
     if not colors or #colors == 0 then return end
     local count = math.max(FLAME_MIN, math.min(FLAME_MAX, math.floor(width / FLAME_SPACING)))
     local step = elapsed / (Period(self.style.key) * FLAME_SPEED)
+    -- Intensity: how far they spread sideways as they rise (fanning out from the middle, and swaying).
+    local spread = IntensityScale(self.style.key)
+    local tall = FlameHeightScale(spread) -- and how tall they rise
     local pad = self.pad or SPARK_PAD
     -- Where the embers start: the covered region's top edge (rising) or bottom edge (hanging).
     local start, direction = pad, -1
@@ -385,8 +430,9 @@ local function FlamesUpdate(self, elapsed)
             local hot = (1 - life) ^ 2 * FLAME_HOT
             ember:SetVertexColor(color[1] + (1 - color[1]) * hot, color[2] + (1 - color[2]) * hot,
                 color[3] + (1 - color[3]) * hot)
-            local x = ember.u * width + math.sin(self.clock * 6 + ember.phase) * FLAME_WAVER * life
-            local y = start + direction * life * FLAME_HEIGHT * shape * ember.reach
+            local x = ember.u * width + (ember.u - 0.5) * width * (spread - 1) * FLAME_FAN * life
+                + math.sin(self.clock * 6 + ember.phase) * FLAME_WAVER * spread * life
+            local y = start + direction * life * FLAME_HEIGHT * tall * shape * ember.reach
             local size = FLAME_SIZE * (0.45 + 0.55 * shape) * (1 - 0.6 * life)
             ember:SetSize(size, size)
             ember:SetPoint("CENTER", self, "BOTTOMLEFT", x, y)
@@ -634,7 +680,8 @@ local function SparklesUpdate(self, elapsed)
     width, height = ok and PlainNumber(width), ok and PlainNumber(height)
     if not width or not height or not self.colors or not self.colors[1] then return end
     self.twinkles = self.twinkles or {}
-    local count = math.floor(2 * (width + height) / SPARKLES_SPACING + 0.5)
+    -- Intensity: how many at once.
+    local count = math.floor(2 * (width + height) / SPARKLES_SPACING * IntensityScale(self.style.key) + 0.5)
     count = math.max(SPARKLES_MIN, math.min(SPARKLES_MAX, count))
     for i = 1, math.max(count, #self.twinkles) do
         local twinkle = self.twinkles[i]
@@ -687,7 +734,17 @@ local function SparkleUpdate(self, elapsed)
     if self.style.ping then
         -- Each wave grows from the edge outwards and fades, then starts again at the edge.
         self.lap = (self.lap + elapsed / (Period(self.style.key) * PING_SPEED * PING_CYCLE)) % 1
+        -- Intensity: the line's thickness.
+        local scale = IntensityScale(self.style.key)
+        local line = (PING_LINE + 2 * PING_FEATHER) * scale
+        local reach = PING_DISTANCE * PingDistanceScale(self.style.key)
+        -- Thin lines (under PING_RINGS_BELOW px) aren't moved at all: fixed rings, one screen
+        -- pixel apart, light up as each wave passes over them (see StartRings).
+        local rings = line < PING_RINGS_BELOW and StartRings(self, reach)
+        if not rings then HideRings(self) end
         for _, wave in ipairs(self.activeWaves) do
+            -- Again if the width changed.
+            if wave.line ~= line then LayoutWave(wave, line) end
             local cycle = (self.lap + wave.offset) % 1
             -- Starting again: it takes the next colour, so added or removed colours come in and go
             -- out with new waves.
@@ -698,13 +755,22 @@ local function SparkleUpdate(self, elapsed)
             -- Collapse plays the same wave backwards in time: it fades in far out, brightens as it
             -- closes in, and fades out quickly at the edge.
             if self.style.reverse then progress = 1 - progress end
-            local grow = progress * PING_DISTANCE
-            wave:ClearAllPoints()
-            wave:SetPoint("TOPLEFT", self, "TOPLEFT", -grow, grow)
-            wave:SetPoint("BOTTOMRIGHT", self, "BOTTOMRIGHT", grow, -grow)
+            -- Intensity: thinner lines travel less far, so they sit closer together (always
+            -- PING_WAVES of them; none come or go).
+            local grow = progress * reach
             -- A quick fade in as it starts growing, then a slow fade out.
-            wave:SetAlpha(math.min(1, progress / PING_FADE_IN) * (1 - progress) ^ 1.5)
+            local alpha = math.min(1, progress / PING_FADE_IN) * (1 - progress) ^ 1.5
+            if rings then
+                wave:SetAlpha(0)
+                LightRings(self, grow, line, alpha, wave.color)
+            else
+                wave:ClearAllPoints()
+                wave:SetPoint("TOPLEFT", self, "TOPLEFT", -grow, grow)
+                wave:SetPoint("BOTTOMRIGHT", self, "BOTTOMRIGHT", grow, -grow)
+                wave:SetAlpha(alpha)
+            end
         end
+        if rings then FinishRings(self) end
         return
     end
     -- Moved on by the speed of the moment, so changing the speed doesn't make the ring jump.
@@ -742,7 +808,6 @@ end
 -- soft 1 px fade on either side, and none of it snaps to the pixel grid: a hard 1 px line jumps
 -- from pixel to pixel as the wave grows by fractions of one, and comes and goes at UI scales
 -- under 1, which flickers. The fades blend the line smoothly across pixels instead.
-local PING_FEATHER = 1 -- px of fade on each side of the line
 local PING_SIDES = {
     -- side, the two corners it runs between, the gradient's direction, and whether the
     -- gradient's first colour (bottom or left) is on the outside.
@@ -752,46 +817,186 @@ local PING_SIDES = {
     { "RIGHT", "TOPRIGHT", "BOTTOMRIGHT", "HORIZONTAL", false },
 }
 
+-- The size of one screen pixel in frame's units, or nil if it can't be read.
+function PixelSize(frame)
+    local okScreen, _, physicalHeight = pcall(GetPhysicalScreenSize)
+    local okScale, scale = pcall(frame.GetEffectiveScale, frame)
+    physicalHeight, scale = okScreen and PlainNumber(physicalHeight), okScale and PlainNumber(scale)
+    if not physicalHeight or physicalHeight <= 0 or not scale or scale <= 0 then return nil end
+    return 768 / (physicalHeight * scale)
+end
+
+-- Thin lines as fixed rings. A line under PING_RINGS_BELOW px can't move smoothly: the game draws
+-- a pixel only if a shape covers its centre, so a thin moving line either flickers or, snapped,
+-- steps a pixel at a time (very visible at slow speeds). Instead, rings one screen pixel thick
+-- and one apart sit round the plate, snapped to the pixel grid, and never move; each frame every
+-- wave lights the rings it covers by how much of each it covers (its brightness shared between
+-- two rings as it crosses from one to the next). Brightness changes smoothly, so the waves glide.
+
+-- Ring k: one pixel (p) thick, its outer edge k - 1 pixels outside the glow's frame.
+local function PlaceRing(self, ring, k, p)
+    local d = (k - 1) * p -- ring 1 is the frame's own edge, like a wave that hasn't grown yet
+    ring:ClearAllPoints()
+    ring:SetPoint("TOPLEFT", self, "TOPLEFT", -d, d)
+    ring:SetPoint("BOTTOMRIGHT", self, "BOTTOMRIGHT", d, -d)
+    local top, bottom, left, right = unpack(ring.strips)
+    top:ClearAllPoints()
+    top:SetPoint("TOPLEFT")
+    top:SetPoint("TOPRIGHT")
+    top:SetHeight(p)
+    bottom:ClearAllPoints()
+    bottom:SetPoint("BOTTOMLEFT")
+    bottom:SetPoint("BOTTOMRIGHT")
+    bottom:SetHeight(p)
+    left:ClearAllPoints()
+    left:SetPoint("TOPLEFT", 0, -p)
+    left:SetPoint("BOTTOMLEFT", 0, p)
+    left:SetWidth(p)
+    right:ClearAllPoints()
+    right:SetPoint("TOPRIGHT", 0, -p)
+    right:SetPoint("BOTTOMRIGHT", 0, p)
+    right:SetWidth(p)
+end
+
+local function NewRing(self)
+    local ring = CreateFrame("Frame", nil, self)
+    ring.strips = {}
+    for i = 1, 4 do
+        local strip = ring:CreateTexture(nil, "OVERLAY")
+        strip:SetTexture("Interface\\Buttons\\WHITE8X8")
+        if strip.SetSnapToPixelGrid then
+            strip:SetSnapToPixelGrid(true)
+            strip:SetTexelSnappingBias(0)
+        end
+        ring.strips[i] = strip
+    end
+    ring:Hide()
+    return ring
+end
+
+-- Readies the rings for a wave reach px long, all dark; returns false (draw moving lines
+-- instead) if the screen's pixel size can't be read.
+function StartRings(self, reach)
+    local p = PixelSize(self)
+    if not p then return false end
+    self.rings = self.rings or {}
+    self.ringLight, self.ringBest, self.ringTint = self.ringLight or {}, self.ringBest or {}, self.ringTint or {}
+    -- Enough to cover the furthest a wave gets, plus one for a line part over the last.
+    local count = math.ceil(reach / p) + 2
+    local moved = self.ringPixel ~= p
+    self.ringPixel, self.ringCount = p, count
+    for k = 1, count do
+        local ring = self.rings[k]
+        if not ring then
+            ring = NewRing(self)
+            self.rings[k] = ring
+            PlaceRing(self, ring, k, p)
+        elseif moved then
+            PlaceRing(self, ring, k, p)
+        end
+        self.ringLight[k], self.ringBest[k] = 0, 0
+    end
+    return true
+end
+
+-- Lights the rings a wave covers: its line runs from grow - line to grow px outside the frame;
+-- ring k covers (k - 2) * p to (k - 1) * p.
+function LightRings(self, grow, line, alpha, color)
+    if alpha <= 0 or not color then return end
+    local p, count = self.ringPixel, self.ringCount
+    local inner, outer = grow - line, grow
+    local first = math.max(1, math.floor(inner / p) + 2)
+    local last = math.min(count, math.ceil(outer / p) + 1)
+    for k = first, last do
+        local cover = (math.min(outer, (k - 1) * p) - math.max(inner, (k - 2) * p)) / p
+        if cover > 0 then
+            -- A little over half each when shared, as two half-lit pixels look dimmer than one.
+            local light = math.min(1, cover) ^ PING_SPLIT_GAMMA * alpha
+            self.ringLight[k] = self.ringLight[k] + light
+            if light > self.ringBest[k] then self.ringBest[k], self.ringTint[k] = light, color end
+        end
+    end
+end
+
+-- Shows each ring at the brightness the waves gave it, in the colour of the brightest; hides the
+-- dark ones and any past the count.
+function FinishRings(self)
+    for k, ring in ipairs(self.rings) do
+        local light = k <= self.ringCount and math.min(1, self.ringLight[k]) or 0
+        if light > 0.004 then
+            local color = self.ringTint[k]
+            if ring.color ~= color then
+                ring.color = color
+                for _, strip in ipairs(ring.strips) do strip:SetVertexColor(color[1], color[2], color[3], 1) end
+            end
+            ring:SetAlpha(light)
+            ring:Show()
+        else
+            ring:Hide()
+        end
+    end
+end
+
+function HideRings(self)
+    if not self.rings then return end
+    for _, ring in ipairs(self.rings) do ring:Hide() end
+end
+
+-- Places a wave's strips for a line total px wide in all: a solid core with a soft fade either
+-- side (PING_FEATHER).
+function LayoutWave(wave, total)
+    wave.line = total
+    local feather = math.min(PING_FEATHER, total / 2)
+    local widths = { feather, math.max(0, total - 2 * feather), feather }
+    for _, strip in ipairs(wave.strips) do
+        local offset = 0
+        for k = 1, strip.part - 1 do offset = offset + widths[k] end
+        local width = widths[strip.part]
+        -- Each part is a ring of its own, offset in from the wave's edge on all four sides, so
+        -- the sides meet squarely at the corners: the top and bottom run the ring's full width,
+        -- and the left and right fit between them, neither poking out nor leaving a gap.
+        local left = strip.cornerA:find("LEFT") and 1 or -1  -- inwards across
+        local top = strip.cornerA:find("TOP") and -1 or 1    -- inwards down or up
+        local endA, endB = 0, 0
+        if not strip.across then endA, endB = -(offset + width), offset + width end
+        local xA = left * offset
+        local yA = strip.across and top * offset or endA
+        local xB = strip.across and -offset or left * offset
+        local yB = strip.across and top * offset or endB
+        strip:ClearAllPoints()
+        strip:SetPoint(strip.cornerA, wave, strip.cornerA, xA, yA)
+        strip:SetPoint(strip.cornerB, wave, strip.cornerB, xB, yB)
+        -- A core of no width (a line 2 px or thinner) is hidden: a zero size can draw oddly.
+        strip:SetShown(width > 0.01)
+        if strip.across then strip:SetHeight(math.max(0.01, width)) else strip:SetWidth(math.max(0.01, width)) end
+    end
+end
+
 local function NewWave(self)
     local wave = CreateFrame("Frame", nil, self)
     wave.strips = {}
     for _, side in ipairs(PING_SIDES) do
-        local name, cornerA, cornerB, orientation, outsideFirst = unpack(side)
-        local across = orientation == "VERTICAL" -- top and bottom run across the full width
+        local sideName, cornerA, cornerB, orientation, outsideFirst = unpack(side)
         -- From the outside in: the outer fade, the line, the inner fade.
-        local offset = 0
-        for _, part in ipairs({ { "out", PING_FEATHER }, { "line", PING_LINE }, { "in", PING_FEATHER } }) do
-            local kind, width = part[1], part[2]
+        for part, kind in ipairs({ "out", "line", "in" }) do
             local strip = wave:CreateTexture(nil, "OVERLAY")
             strip:SetTexture("Interface\\Buttons\\WHITE8X8")
             if strip.SetSnapToPixelGrid then
                 strip:SetSnapToPixelGrid(false)
                 strip:SetTexelSnappingBias(0)
             end
-            -- Each part is a ring of its own, offset in from the wave's edge on all four sides,
-            -- so the sides meet squarely at the corners: the top and bottom run the ring's full
-            -- width, and the left and right fit between them, neither poking out nor leaving a
-            -- gap.
-            local left = cornerA:find("LEFT") and 1 or -1  -- inwards across
-            local top = cornerA:find("TOP") and -1 or 1    -- inwards down or up
-            local endA, endB = 0, 0
-            if not across then endA, endB = -(offset + width), offset + width end
-            local xA = left * offset
-            local yA = across and top * offset or endA
-            local xB = across and -offset or left * offset
-            local yB = across and top * offset or endB
-            strip:SetPoint(cornerA, wave, cornerA, xA, yA)
-            strip:SetPoint(cornerB, wave, cornerB, xB, yB)
-            if across then strip:SetHeight(width) else strip:SetWidth(width) end
+            strip.part, strip.cornerA, strip.cornerB = part, cornerA, cornerB
+            strip.side = sideName
+            strip.across = orientation == "VERTICAL" -- top and bottom run across the full width
             strip.orientation = orientation
             -- Which end of the gradient is clear: the outside one for the outer fade, the inside
             -- one for the inner fade; neither for the line.
             if kind == "out" then strip.clearFirst = outsideFirst
             elseif kind == "in" then strip.clearFirst = not outsideFirst end
             wave.strips[#wave.strips + 1] = strip
-            offset = offset + width
         end
     end
+    LayoutWave(wave, PING_LINE + 2 * PING_FEATHER)
     wave:Hide()
     return wave
 end
@@ -847,6 +1052,7 @@ local function SparkleCover(self, region, colors, pad, bar)
     LaySparks(self, (ping or fire or flames or rider or self.style.sparkles) and 0 or count)
     ShowRider(self, rider and true or false)
     ShowSparkles(self, self.style.sparkles and true or false)
+    if not ping then HideRings(self) end
     local fresh = {} -- new waves, still to be coloured
     for i = 1, math.max(ping and count or 0, #self.waves) do
         local wave = self.waves[i]
@@ -907,9 +1113,11 @@ end
 function ns.SparkleReach(styleKey)
     local style = STYLE_BY_KEY[styleKey]
     if not style then return SPARK_PAD end
-    if style.ping then return SPARK_PAD + PING_DISTANCE end
-    if style.fire then return SPARK_PAD + FIRE_SIZE * (1 + FIRE_DEPTH) / 2 end
-    if style.flames then return SPARK_PAD + FLAME_HEIGHT + FLAME_SIZE / 2 end
+    if style.ping then return SPARK_PAD + PING_DISTANCE * PingDistanceScale(style.key) end
+    if style.fire then return SPARK_PAD + FIRE_SIZE * IntensityScale(style.key) * (1 + FIRE_DEPTH) / 2 end
+    if style.flames then
+        return SPARK_PAD + FLAME_HEIGHT * FlameHeightScale(IntensityScale(style.key)) + FLAME_SIZE / 2
+    end
     if style.rider then return math.max(SPARK_PAD, RIDER_GAP + RIDER_HEIGHT) end
     if style.sparkles then return SPARK_PAD + SPARKLES_JITTER + SPARKLES_SIZE_MAX / 2 end
     local biggest = 0

@@ -1404,6 +1404,11 @@ local function LowestDrawnDrop(unitFrame, bar)
     return (barBottom - lowest) / UIParent:GetEffectiveScale()
 end
 
+-- Labels under the game's own (engine-drawn) plates: off since 2026-12-18, the user's decision,
+-- because they still ran into the cast bar. true brings them back (measured by LowestDrawnDrop).
+-- ForeverUI's plates, whose parts NOH knows, keep theirs.
+local ENGINE_PLATE_LABELS = false
+
 -- The lowest part of a game plate the label goes under, and the gap below it.
 local function GameLabelAnchor(plate)
     local fui = rawget(plate, "foreverPlate")
@@ -1419,6 +1424,9 @@ local function GameLabelAnchor(plate)
         end
         return fui, below
     end
+    -- The game's own plates: off (ENGINE_PLATE_LABELS). Their layout can't be fully read, so the
+    -- label still ran into their cast bar.
+    if not ENGINE_PLATE_LABELS then return nil end
     local unitFrame = rawget(plate, "UnitFrame")
     if not unitFrame or (unitFrame.IsForbidden and unitFrame:IsForbidden()) then return nil end
     local container = rawget(unitFrame, "HealthBarsContainer")

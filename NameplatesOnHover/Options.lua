@@ -925,8 +925,8 @@ local function AddCardSliders(card, styleKey)
             number:SetText(value)
             if ns.GetGlowSetting(info.kind, styleKey) ~= value then
                 ns.SetGlowSetting(info.kind, styleKey, value)
-                -- Intensity can change how far a glow reaches (Fire, Flames): re-fit the cards.
-                if info.kind == "intensity" then RefreshPage() end
+                -- The cards don't re-fit: they're sized for each look at its default Intensity,
+                -- and a glow turned up past that is clipped (the user's choice).
             end
         end)
         refreshers[#refreshers + 1] = function()
@@ -972,7 +972,7 @@ local PREVIEW_GAP = 18 -- px between cards (was 12)
 -- wide glow can run into the name or the sliders).
 local function PreviewCardSize(plateWidth, plateHeight)
     local reach = 0
-    for _, style in ipairs(ns.SPARKLE_STYLES) do reach = math.max(reach, ns.SparkleReach(style.key)) end
+    for _, style in ipairs(ns.SPARKLE_STYLES) do reach = math.max(reach, ns.SparkleReach(style.key, true)) end
     local edge = 2 * (reach + PREVIEW_MARGIN)
     return plateWidth + edge, plateHeight + edge / 2
 end
@@ -1159,6 +1159,8 @@ local function AddStylePicker()
         local chip = CreateFrame("Frame", nil, favoritesRow)
         chip.styleKey = style.key
         chip:Hide()
+        -- A glow turned up past its default Intensity is cut off at the box's edge.
+        chip:SetClipsChildren(true)
         local fills, edges = AddRoundedRect(chip, CARD_CORNER)
         -- The preview, a card's at FAVORITE_SCALE: plate and glow shrink together.
         local stage = CreateFrame("Frame", nil, chip)
@@ -1228,7 +1230,7 @@ local function AddStylePicker()
         -- All one size: as big as the furthest-reaching starred glow needs (not the furthest of
         -- every look, as the cards are, so they stay small), in a grid as wide as fits.
         local reach = 0
-        for _, chip in ipairs(starred) do reach = math.max(reach, ns.SparkleReach(chip.styleKey)) end
+        for _, chip in ipairs(starred) do reach = math.max(reach, ns.SparkleReach(chip.styleKey, true)) end
         -- The height as before (the furthest glow's reach at FAVORITE_SCALE); the preview drawn
         -- at FAVORITE_PREVIEW_SCALE, centred, with the same space at its sides as above and
         -- below it, so the favourite is no wider than its content needs. (A far-reaching glow may
@@ -1265,8 +1267,10 @@ local function AddStylePicker()
     local cards = {}
     for _, style in ipairs(PickerStyles()) do
         local card = CreateFrame("Frame", nil, row)
-        -- Its background, with rounded corners like the boxes', and a 1 px border round it, shown
-        -- on the chosen look.
+        -- One size whatever the Intensity: a glow turned up past its default is cut off at the
+        -- card's edge (the user's choice, rather than re-fitting the cards).
+        card:SetClipsChildren(true)
+        -- Its background, with square corners, and a 1 px border round it, shown on the chosen look.
         local fills, edges = AddRoundedRect(card, CARD_CORNER)
         for _, edge in ipairs(edges) do
             edge:SetColorTexture(CHOSEN_BORDER[1], CHOSEN_BORDER[2], CHOSEN_BORDER[3], 0.8)

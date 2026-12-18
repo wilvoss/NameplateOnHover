@@ -143,8 +143,10 @@ ns.SPARKLE_STYLES = {
     { key = "ping", label = "Ping", ping = true, isolate = true, intensity = "line" },
     -- The ping run backwards: waves close in from outside and vanish at the plate's edge.
     { key = "collapse", label = "Collapse", ping = true, reverse = true, isolate = true, intensity = "line" },
-    { key = "fire", label = "Fire", fire = true, intensity = "size" },
-    { key = "flames", label = "Flames", flames = true, intensity = "spread" },
+    { key = "fire", label = "Orbs", fire = true, intensity = "size" }, -- shown as Orbs (was Fire; the key stays so saved choices keep working)
+    -- Intensity also dims it below the default (intensityAlpha, per setting 1 to 5).
+    { key = "flames", label = "Emit", -- shown as Emit (was Flames; the key stays so saved choices keep working)
+      flames = true, intensity = "spread", intensityAlpha = { 0.4, 0.7, 1, 1, 1 } },
     -- A light sweeping side to side just above the plate, with a fading trail (see RiderUpdate).
     { key = "rider", label = "Rider", rider = true },
     -- Little stars blinking in and out round the plate, each a new one (see SparklesUpdate).
@@ -240,6 +242,9 @@ end
 -- else (then fully opaque).
 local function Intensity(styleKey)
     local style = STYLE_BY_KEY[styleKey]
+    if style and style.intensityAlpha then
+        return style.intensityAlpha[ns.GetGlowSetting("intensity", styleKey)] or 1
+    end
     if style and style.intensity then return 1 end
     return INTENSITY_ALPHAS[ns.GetGlowSetting("intensity", styleKey)]
 end
@@ -1109,14 +1114,18 @@ function ns.ForeverHealthBar(fuiPlate)
 end
 
 -- How far past the covered region a look draws at most, in px (with the usual pad): the ping's
--- waves at their furthest, or half the biggest spark. The settings page sizes its previews by it.
-function ns.SparkleReach(styleKey)
+-- waves at their furthest, or half the biggest spark. designed: at the look's default Intensity
+-- (3, the look as designed) rather than its current one; the settings page sizes its previews by
+-- that, so they keep one size and a glow turned up past it is clipped.
+function ns.SparkleReach(styleKey, designed)
     local style = STYLE_BY_KEY[styleKey]
     if not style then return SPARK_PAD end
-    if style.ping then return SPARK_PAD + PING_DISTANCE * PingDistanceScale(style.key) end
-    if style.fire then return SPARK_PAD + FIRE_SIZE * IntensityScale(style.key) * (1 + FIRE_DEPTH) / 2 end
+    local scale = designed and 1 or IntensityScale(style.key)
+    local pingScale = designed and 1 or PingDistanceScale(style.key)
+    if style.ping then return SPARK_PAD + PING_DISTANCE * pingScale end
+    if style.fire then return SPARK_PAD + FIRE_SIZE * scale * (1 + FIRE_DEPTH) / 2 end
     if style.flames then
-        return SPARK_PAD + FLAME_HEIGHT * FlameHeightScale(IntensityScale(style.key)) + FLAME_SIZE / 2
+        return SPARK_PAD + FLAME_HEIGHT * FlameHeightScale(scale) + FLAME_SIZE / 2
     end
     if style.rider then return math.max(SPARK_PAD, RIDER_GAP + RIDER_HEIGHT) end
     if style.sparkles then return SPARK_PAD + SPARKLES_JITTER + SPARKLES_SIZE_MAX / 2 end

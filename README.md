@@ -39,7 +39,7 @@ World of Warcraft\_forever_\Interface\AddOns\
 
 ## Settings
 
-- **Modifier Keys**: Shift, Ctl and Alt checkboxes, all off by default. The plate only shows while every ticked key is held.
+- **Modifier Keys**: Shift, Control and Alt checkboxes, all off by default. The plate only shows while every ticked key is held.
 - **Reveal For**: the unit types that get the plate.
   - Friendly Players
   - Friendly Pets & Minions
@@ -48,16 +48,15 @@ World of Warcraft\_forever_\Interface\AddOns\
   - Enemy Players
   - Enemy Pets & Minions
   - Enemy NPCs
-- **Groups: Friends / Guild Members / Group Members / Raid Subgroup**: people in a ticked group get the plate even if their unit type is unticked above. Friends means your friends list and Battle.net friends. Group Members means everyone in your party or raid. Raid Subgroup means only your own group of five in a raid, for healers looking after their group. Ticking Group Members unticks Raid Subgroup and the other way round, since it already includes them; the unticked one is crossed out. All but Raid Subgroup are on by default.
-  - **Always Show**, a checkbox at the right of the title, applies to every ticked group. Off (the default): hovering a member shows every nearby member's nameplate. On: nearby members always have theirs. Either way, NOH switches the game's Always Show Nameplates on while someone in a ticked group is online, outside dungeons and raids, and shows other units' names in place of their nameplates. NOH puts the setting back when it stops, and on logout.
-  - **Sparkles**: a ticked group has a little cluster of stars at the far right of its row. Click it to turn that group's sparkles on or off (Friends on by default, the others off). While on, the stars and the group's checkbox are in its colour (Friends magenta, Guild Members green, Group Members cyan, Raid Subgroup the raid orange), and sparkles in that colour circle the plate of any member NOH shows you: the plate at your cursor, your target's nameplate, and their nameplates when Groups reveals them. Someone in several groups gets all their colours in the one ring of sparkles, shared out equally.
-- **Ignored: Raids / Dungeons / Towns / Combat** (all off by default): no plate in a ticked place. Towns means anywhere the game counts as resting (cities and inns).
-- **Override Behavior: People Win / Places Win** (People Win by default): decides what happens when someone ticked under Groups is hovered in a place ticked under Ignored. People Win: they still get the plate there. Places Win: no plate. It's greyed out until both boxes have a tick.
-- **Glow**: how the group sparkles look. Each style's preview has its own **Speed** slider, 1 (slow) to 5 (fast), 3 by default, and **Intensity** slider, 1 (faint) to 5 (full brightness), 5 by default. **Style** shows each look (Stars, Dots, Ping, Collapse or Fire, Dots by default; Ping sends outlines of the plate rippling outwards like sonar, Collapse sends them closing in on the plate, Fire spins six fireballs in the groups' colours round the plate like a fire enchant on a blade, and Flames hangs a small upside-down fire under the plate) running round a sample nameplate; click one to choose it. The chosen one has a gold border.
+- **Groups: Friends / Guild Members / Party Members** (all on by default): people in a ticked group get the plate even if their unit type is unticked above. Friends means your friends list and Battle.net friends. Party Members means the people in your party; in a raid, the others in your own group of five (never the whole raid).
+  - **Always On**, a checkbox at the right of the title, applies to every ticked group. Off (the default): hovering a member shows every nearby member's nameplate. On: nearby members always have theirs. Either way, NOH switches the game's Always Show Nameplates on while someone in a ticked group is online, outside dungeons and raids, and shows other units' names in place of their nameplates. NOH puts the setting back when it stops, and on logout.
+  - **Glow**: a ticked group has a little cluster of stars at the far right of its row. Click it to turn that group's glow on or off (all on by default). While on, the stars and the group's checkbox are in its colour (Friends magenta, Guild Members green, Party Members blue), and the plate of any member NOH shows you glows in that colour: the plate at your cursor, your target's nameplate, and their nameplates when Groups reveals them. Someone in several groups gets all their colours in the one glow, shared out equally.
+- **Ignored: Raids / Dungeons / Towns** (all off by default): no plate in a ticked place, not even for someone in a ticked group. Towns means anywhere the game counts as resting (cities and inns).
+- **Group Nameplates Glow**: how the group glow looks. Each style's preview has its own **Speed** slider, 1 (slow) to 5 (fast), 3 by default, and **Intensity** slider, 1 (faint) to 5 (full brightness), 5 by default. **Style** shows each look (Stars, Dots, Ping, Collapse or Fire, Dots by default; Ping sends outlines of the plate rippling outwards like sonar, Collapse sends them closing in on the plate, Fire spins six fireballs in the groups' colours round the plate like a fire enchant on a blade, and Flames hangs a small upside-down fire under the plate) running round a sample nameplate; click one to choose it. The chosen one has a gold border.
 
 ## Group line
 
-A line under the plate names the groups the unit is in, such as `Friend, Guild` (from Friend, Guild, Group, Subgroup; only the ones that apply, and Subgroup only in a raid, where it replaces Group for your own five). Players from the other faction get their faction's name (`Alliance` or `Horde`), red when they're PvP and yellow otherwise, like their name. It has no brackets and its own colour, so it isn't mistaken for a pet's owner or an NPC title.
+A line under the plate names the groups the unit is in, such as `Friend, Guild` (from Friend, Guild, Party; only the ones that apply). Players from the other faction get their faction's name (`Alliance` or `Horde`), red when they're PvP and yellow otherwise, like their name. It has no brackets and its own colour, so it isn't mistaken for a pet's owner or an NPC title.
 
 ## Notes
 

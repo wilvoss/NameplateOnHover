@@ -685,6 +685,9 @@ local function ForeverUINameplates()
     end
 end
 
+-- Whether ForeverUI's nameplates are running (the settings page watches it for its previews).
+function ns.ForeverUIPlatesOn() return ForeverUINameplates() ~= nil end
+
 local fuiPlate
 
 local function always() return true, "Nameplates on Hover" end
@@ -1129,9 +1132,51 @@ end
 
 -- A small plate for your own character in the look the hover plate uses right now: ForeverUI's
 -- when its nameplates run, else the game's (the same art as the Blizzard look above). Returns an
--- object; sample:Refresh() picks the look and returns what the glow wraps, the health bar alone
--- (for Flames), and the plate's width and height.
+-- object; sample:Refresh(grey) picks the look (in greyscale if grey) and returns what the glow
+-- wraps, the health bar alone (for Flames), and the plate's width and height.
 local SAMPLE_NAME_HEIGHT = 12 -- px, about the nameplate font's height
+
+-- Greyscale for a sample plate (the Glow box while no group has its sparkle on): every texture
+-- desaturated and every colour (vertex and text) turned into its brightness, through frame and
+-- all its children. Turning it off gives each texture its own desaturation back, and its colour
+-- too unless something (the plate's own painter) has repainted it since.
+local greyed = setmetatable({}, { __mode = "k" }) -- region -> what it was, and the grey it was given
+local function Brightness(r, g, b) return 0.299 * r + 0.587 * g + 0.114 * b end
+local function IsGrey(r, g, b, y)
+    return math.abs(r - y) < 0.01 and math.abs(g - y) < 0.01 and math.abs(b - y) < 0.01
+end
+local function GreyRegion(region, on)
+    local isText = region.GetTextColor and region.SetTextColor
+    local isTexture = not isText and region.SetDesaturated and region.GetVertexColor
+    if not isText and not isTexture then return end
+    local getColor = isText and region.GetTextColor or region.GetVertexColor
+    local setColor = isText and region.SetTextColor or region.SetVertexColor
+    local ok, r, g, b, a = pcall(getColor, region)
+    if not ok or type(r) ~= "number" or type(g) ~= "number" or type(b) ~= "number" then return end
+    local saved = greyed[region]
+    if on then
+        if not saved then
+            saved = { r = r, g = g, b = b, a = a }
+            if isTexture and region.IsDesaturated then saved.desaturated = region:IsDesaturated() end
+            greyed[region] = saved
+        elseif not IsGrey(r, g, b, saved.grey) then
+            saved.r, saved.g, saved.b, saved.a = r, g, b, a -- repainted since: that colour is its own now
+        end
+        local y = Brightness(saved.r, saved.g, saved.b)
+        saved.grey = y
+        if isTexture then pcall(region.SetDesaturated, region, true) end
+        pcall(setColor, region, y, y, y, a)
+    elseif saved then
+        greyed[region] = nil
+        if isTexture then pcall(region.SetDesaturated, region, saved.desaturated and true or false) end
+        if IsGrey(r, g, b, saved.grey) then pcall(setColor, region, saved.r, saved.g, saved.b, saved.a) end
+    end
+end
+local function Greyscale(frame, on)
+    if not frame then return end
+    for _, region in ipairs({ frame:GetRegions() }) do GreyRegion(region, on) end
+    for _, child in ipairs({ frame:GetChildren() }) do Greyscale(child, on) end
+end
 
 function ns.NewPreviewPlate(parent)
     local sample = {}
@@ -1172,7 +1217,7 @@ function ns.NewPreviewPlate(parent)
 
     local fui -- ForeverUI's own plate, built on first use
 
-    function sample:Refresh()
+    function sample:Refresh(grey)
         local module = ForeverUINameplates()
         if module then
             if not fui then
@@ -1195,6 +1240,7 @@ function ns.NewPreviewPlate(parent)
                 })
                 if ok then
                     fui:SetAlpha(1)
+                    Greyscale(fui, grey)
                     fui:Show()
                     blizz:Hide()
                     local width, height = PlainNumber(fui:GetWidth()), PlainNumber(fui:GetHeight())
@@ -1205,6 +1251,8 @@ function ns.NewPreviewPlate(parent)
                 fui:Hide()
             end
         end
+        -- ForeverUI's nameplates switched off (or never on): its plate, if built, must go too.
+        if fui and not module then fui:Hide() end
         -- The game's look, in your own colours: white name, the bar in your class colour if the
         -- game colours friendly players' bars by class, else its friendly-player blue.
         SetText(sampleName, UnitName("player") or "Player")
@@ -1217,6 +1265,7 @@ function ns.NewPreviewPlate(parent)
         end
         local okLevel, value = pcall(UnitLevel, "player")
         SetText(sampleLevel, okLevel and value or "")
+        Greyscale(blizz, grey)
         blizz:Show()
         return blizz, bar, blizz:GetWidth(), blizz:GetHeight()
     end

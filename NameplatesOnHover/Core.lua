@@ -19,28 +19,22 @@ ns.CATEGORIES = {
 
 -- Friends and family. These add to the unit types above: a group member shows even with
 -- Friendly Players off. Each test is defined below, once the safe readers exist.
--- The keys are older than the labels: "party" is Group (your party, or your whole
--- raid) and "raid" is Raid Subgroup (your own group of five within a raid). coveredBy: ticking
--- either one unticks the other, since that one already includes these people.
+-- "party" is Party Members: your own group of five, in a party or in a raid (never the whole
+-- raid). Until 2026-12-18 it was Group Members (your party or your whole raid), with a separate
+-- Raid Subgroup ("raid") tied to it; the two were merged.
 -- sparkle: the colour of the stars circling a member's plate (see ns.SparkleColors), and
--- sparkleTitle and sparkleTooltip for its switch on the settings page. Raid Subgroup is the raid
--- chat orange.
+-- sparkleTitle and sparkleTooltip for its switch on the settings page.
 ns.RELATIONSHIPS = {
     { key = "friends", label = "Friends", short = "Friend", tooltip = "Your friends list and Battle.net friends.",
-      sparkle = { 1, 0.35, 1 }, sparkleTitle = "Friends Sparkle",
-      sparkleTooltip = "Magenta sparkles circle the nameplates NOH shows for your friends." },
+      sparkle = { 1, 0.35, 1 }, sparkleTitle = "Friends Glow",
+      sparkleTooltip = "The nameplates NOH shows for your friends glow magenta." },
     { key = "guild",   label = "Guild Members", short = "Guild",
-      sparkle = { 0.3, 1, 0.4 }, sparkleTitle = "Guild Sparkle",
-      sparkleTooltip = "Green sparkles circle the nameplates NOH shows for your guild members." },
-    { key = "party",   label = "Group Members", short = "Group",
-      tooltip = "Everyone in your party or raid.",
-      sparkle = { 0.5, 0.85, 1 }, sparkleTitle = "Group Sparkle",
-      sparkleTooltip = "Cyan sparkles circle the nameplates NOH shows for everyone in your party or raid." },
-    { key = "raid",    label = "Raid Subgroup", short = "Subgroup", coveredBy = "party",
-      tooltip = "Only your own group of five in a raid. Ticking it unticks Group Members, and "
-          .. "ticking Group Members unticks it, since that already includes them.",
-      sparkle = { 1, 0.5, 0 }, sparkleTitle = "Raid Subgroup Sparkle",
-      sparkleTooltip = "Orange sparkles circle the nameplates NOH shows for your own group of five in a raid." },
+      sparkle = { 0.3, 1, 0.4 }, sparkleTitle = "Guild Glow",
+      sparkleTooltip = "The nameplates NOH shows for your guild members glow green." },
+    { key = "party",   label = "Party Members", short = "Party",
+      tooltip = "The people in your party. In a raid, the others in your own group of five.",
+      sparkle = { 0.15, 0.7, 1 }, sparkleTitle = "Party Glow",
+      sparkleTooltip = "The nameplates NOH shows for your party members glow blue." },
 }
 
 -- Modifier keys that can be required for hovering to show the plate.
@@ -76,12 +70,10 @@ ns.DEFAULTS = {
         enemyPet = true,
         enemyNPC = true,
     },
-    -- When a person in "Groups" is hovered in an "Ignored" place:
-    -- false = Places Win (no plate), true = People Win (plate shows).
-    peopleWin = true,
+    -- A person in "Groups" hovered in an "Ignored" place gets no plate: Ignored always wins
+    -- (the People Win / Places Win choice was removed 2026-12-18).
     relationships = {
         party = true,
-        raid = false, -- Raid Subgroup: off while Group (party) is on
         guild = true,
         friends = true,
     },
@@ -92,9 +84,8 @@ ns.DEFAULTS = {
     -- Sparkles round the plates of a group's members, for groups with a sparkle colour.
     sparkles = {
         friends = true,
-        guild = false,
-        party = false,
-        raid = false,
+        guild = true,
+        party = true,
     },
     -- The Glow box: how fast the sparkles go round (1 slow to 5 fast) and their look (a key in
     -- ns.SPARKLE_STYLES, Card.lua).
@@ -180,10 +171,14 @@ local function IsModifierHeld()
     return true
 end
 
+-- Ignored > Combat is hidden for now (2026-12-18, the user's request), and does nothing while
+-- hidden, so a saved tick can't switch NOH off in combat unseen. true brings it back.
+ns.SHOW_COMBAT_OPTION = false
+
 -- Whether the add-on applies right now, given where the player is and what they are doing.
 local function IsActive()
     if not db or not db.enabled then return false end
-    if db.disableInCombat and (InCombatLockdown() or Bool(UnitAffectingCombat, "player")) then
+    if ns.SHOW_COMBAT_OPTION and db.disableInCombat and (InCombatLockdown() or Bool(UnitAffectingCombat, "player")) then
         return false
     end
     if db.disableInRaid or db.disableInDungeon then
@@ -265,21 +260,15 @@ local function IsGameFriend(unit)
     return false
 end
 
--- UnitInRaid gives the unit's raid slot, or nil when it isn't in your raid.
-local function InMyRaid(unit)
-    local ok, index = pcall(UnitInRaid, unit)
-    return ok and type(index) == "number" and not IsSecret(index)
-end
-
 local RELATIONSHIP_TESTS = {
-    -- Group: in your party, or anywhere in your raid.
-    party = function(unit) return Bool(UnitInParty, unit) == true or InMyRaid(unit) end,
-    -- Raid Subgroup: the party1-4 units are always your own group of five, in a raid too.
-    raid = function(unit)
+    -- Party Members: the party1-4 units are always your own group of five, in a raid too. Outside
+    -- a raid UnitInParty (what Group Members used) counts as well; in a raid it would take in
+    -- the whole raid.
+    party = function(unit)
         for i = 1, 4 do
             if Bool(UnitIsUnit, unit, "party" .. i) == true then return true end
         end
-        return false
+        return Bool(IsInRaid) ~= true and Bool(UnitInParty, unit) == true
     end,
     guild = function(unit) return Bool(UnitIsInMyGuild, unit) == true end,
     friends = IsGameFriend,
@@ -329,21 +318,11 @@ end
 
 -- The groups this unit is in, as a short list for under the plate ("Friend, Guild"), or nil.
 -- Every group that applies is named, ticked under Groups or not. A player from the
--- other faction gets their faction's name, red or yellow like their name. "Subgroup" only means something in a raid,
--- and there it replaces "Group" for your own five.
+-- other faction gets their faction's name, red or yellow like their name.
 function ns.GroupLabels(unit)
-    local inRaid = Bool(IsInRaid) == true
-    local applies = {}
-    for _, info in ipairs(ns.RELATIONSHIPS) do
-        applies[info.key] = RELATIONSHIP_TESTS[info.key](unit)
-            and (not info.coveredBy or inRaid)
-    end
-    for _, info in ipairs(ns.RELATIONSHIPS) do
-        if info.coveredBy and applies[info.key] then applies[info.coveredBy] = false end
-    end
     local names = {}
     for _, info in ipairs(ns.RELATIONSHIPS) do
-        if applies[info.key] then names[#names + 1] = info.short end
+        if RELATIONSHIP_TESTS[info.key](unit) then names[#names + 1] = info.short end
     end
     local faction = OtherFaction(unit)
     if faction then names[#names + 1] = FactionColorCode(unit) .. faction .. "|r" end
@@ -390,7 +369,7 @@ end
 -- is ticked and has its sparkle on, in the order the sparkles were switched on. They share the
 -- ring of stars equally.
 -- isMember: optional test (group key) to use in place of the usual ones; the tracker passes one,
--- because the Raid Subgroup test doesn't work on a plate's unit.
+-- because the Party Members test (UnitIsUnit with party1-4) doesn't work on a plate's unit.
 
 -- /noh glow: every plate on screen sparkles as your target would, in the settings page preview's
 -- colours, to try the look out. Not saved.
@@ -495,29 +474,27 @@ local function ShouldShow()
     if not db.enabled or not IsModifierHeld() or not inWorld or HasShownPlate("mouseover") then
         return false
     end
-    -- In an "Ignored" place: nothing shows, unless people are set to win there.
+    -- In an "Ignored" place nothing shows, groups included.
     if not IsActive() then
-        return db.peopleWin and PersonEnabled("mouseover")
+        return false
     end
     return TypeEnabled("mouseover") or PersonEnabled("mouseover")
 end
 
--- The group's reveal choice, or "unit" while it's unticked or covered by another ticked group
--- (Raid Subgroup while Group is ticked: Group's choice applies to them).
+-- The group's reveal choice, or "unit" while it's unticked.
 local function RevealMode(key)
-    local coveredBy = RELATIONSHIP_BY_KEY[key].coveredBy
-    if not db.relationships[key] or (coveredBy and db.relationships[coveredBy]) then return "unit" end
+    if not db.relationships[key] then return "unit" end
     return db.revealAlways and "always" or "group"
 end
 
--- When a member of each group set to Group Hover was last hovered, by group key.
+-- When a member of each ticked group was last hovered (used while Always Show is off), by group key.
 local hoverAt = {}
 
 -- Notes the groups of the unit under the mouse, if hovering would give them a plate here (keys
 -- held, not kept out by an Ignored place), whether or not they already have one.
 local function NoteHoveredGroups()
     if not db.enabled or not IsModifierHeld() or not MouseoverInWorld() then return end
-    if not IsActive() and not db.peopleWin then return end
+    if not IsActive() then return end
     for _, info in ipairs(ns.RELATIONSHIPS) do
         if RevealMode(info.key) == "group" and RELATIONSHIP_TESTS[info.key]("mouseover") then
             hoverAt[info.key] = GetTime()
@@ -685,9 +662,21 @@ local function LoadSettings()
         saved.revealAlways = always
     end
     saved.friendsMode, saved.revealModes = nil, nil
-    -- Group and Raid Subgroup could both be ticked until 2026-12-17.
-    if type(saved.relationships) == "table" and saved.relationships.party then
-        saved.relationships.raid = false
+    -- People Win / Places Win (Override Behavior) is gone: Ignored places always win.
+    saved.peopleWin = nil
+    -- Raid Subgroup ("raid") was merged into Party Members ("party") on 2026-12-18: Party
+    -- Members is ticked if either was, and its sparkle is on if either one's was.
+    for _, set in ipairs({ "relationships", "sparkles" }) do
+        local values = saved[set]
+        if type(values) == "table" then
+            if values.raid then values.party = true end
+            values.raid = nil
+        end
+    end
+    if type(saved.sparkleOrder) == "table" then
+        for i = #saved.sparkleOrder, 1, -1 do
+            if saved.sparkleOrder[i] == "raid" then table.remove(saved.sparkleOrder, i) end
+        end
     end
     NameplatesOnHoverDB = CopyDefaults(ns.DEFAULTS, saved)
     return NameplatesOnHoverDB
@@ -1124,7 +1113,7 @@ local function DescribeWhoIsAround()
 
     local guild, guildHere = CountGuildOnline()
     local friends, friendsHere = CountFriendsOnline()
-    return ("Group %d (%d in sight), Subgroup in sight %d, Guild %d online (%d in this zone), Friends %d online"
+    return ("Group %d (%d in sight), Party in sight %d, Guild %d online (%d in this zone), Friends %d online"
         .. " in WoW (%d in this zone)"):format(group, groupInSight, subgroupInSight, guild, guildHere,
         friends, friendsHere)
 end
@@ -1317,9 +1306,9 @@ end
 -- Groups' nameplates (the Groups box)
 ---------------------------------------------------------------------------
 
--- Groups set to Group Hover or All Always On. A spot over someone's head only comes from their
--- game nameplate, and with Always Show Nameplates off the game makes very few. So while either
--- choice is in use NOH switches it on (and friendly players' plates, if they're off): out of
+-- Ticked groups, with Always Show off or on. A spot over someone's head only comes from their
+-- game nameplate, and with Always Show Nameplates off the game makes very few. So while a ticked
+-- group is in use NOH switches it on (and friendly players' plates, if they're off): out of
 -- combat (the game won't change these in combat), outside dungeons and raids (friendly plates are
 -- locked away from add-ons there), and only while that group has someone online. It puts them
 -- back when it stops, on logout and /reload, and on the next load after a crash.
@@ -1575,9 +1564,9 @@ end
 
 -- What's true for every plate right now. Plates are compared as frames: asking whether a plate's
 -- unit is your target can come back secret.
--- revealing: group key -> its members' plates show (All Always On, or a member was just
--- hovered). subgroup: the plates of party1-4, your own five; the Raid Subgroup test can't be used
--- on a plate's unit (it found nobody in run 5).
+-- revealing: group key -> its members' plates show (Always Show on, or a member was just
+-- hovered). subgroup: the plates of party1-4, your own five (Party Members); the UnitIsUnit test
+-- can't be used on a plate's unit (it found nobody in run 5).
 local function Situation()
     local now = {
         target = Safe(C_NamePlate.GetNamePlateForUnit, "target"),
@@ -1600,7 +1589,7 @@ local function Situation()
 end
 
 local function IsMember(key, plate, unit, now)
-    if key == "raid" then return now.subgroup[plate] == true end
+    if key == "party" and now.subgroup[plate] then return true end
     return RELATIONSHIP_TESTS[key](unit)
 end
 
@@ -1609,7 +1598,7 @@ local function LookFor(plate, unit, now)
     if now.inCombat and Bool(UnitCanAttack, "player", unit) == true then return "shown" end
     if IsFriendlyPlayer(unit) then
         for _, info in ipairs(ns.RELATIONSHIPS) do
-            -- With Group Hover, the member you're hovering keeps NOH's plate at the cursor, as usual.
+            -- With Always Show off, the member you're hovering keeps NOH's plate at the cursor, as usual.
             if now.revealing[info.key] and (RevealMode(info.key) == "always" or plate ~= now.hovered)
                     and IsMember(info.key, plate, unit, now) then
                 return "shown"
@@ -1674,14 +1663,13 @@ local function TrackingWanted()
     if not db.enabled or probing or hider:IsShown() then return false end
     local _, instanceType = IsInInstance()
     if instanceType == "party" or instanceType == "raid" then return false end
-    if not IsActive() and not db.peopleWin then return false end
+    if not IsActive() then return false end
     local time = GetTime()
     if not onlineCountedAt or time - onlineCountedAt >= ONLINE_CHECK then
         onlineCountedAt = time
         online.friends = CountFriendsOnline() > 0
         online.guild = CountGuildOnline() > 0
         online.party = Bool(IsInGroup) == true
-        online.raid = online.party
     end
     for _, info in ipairs(ns.RELATIONSHIPS) do
         if RevealMode(info.key) ~= "unit" and online[info.key] then return true end

@@ -10,6 +10,7 @@ local TWO_COLUMNS_MIN = 480 -- below this, columns stack into one
 -- Spacing is kept tight so the whole page fits the Options window without scrolling.
 local GAP = 2               -- between rows
 local BOX_PAD = 12
+local BOX_PAD_X = 18        -- inside a box's left and right edges (50% more than BOX_PAD, the user's request)
 local PLAIN_PAD = 4         -- above and below the rows of a box with no border
 local BOX_GAP = 10
 local BOX_BG_INSET = 3      -- the box background stops this far inside the border's outer edge
@@ -27,14 +28,159 @@ local header           -- the title, description and version at the top of the p
 local boxes = {}       -- each box: a frame plus its rows, top to bottom
 local refreshers = {}
 local scrollRules      -- thin lines at the scrolling area's top and bottom, and the top one's shadow
+local scrollBar        -- NOH's own scroll bar (the template's is kept, but invisible)
+-- NOH's scroll bar: a channel with a thumb in it, no arrows, in the 30 px right of the scroll frame.
+local BAR_WIDTH = 10            -- px, the channel and the thumb
+local BAR_X = 10                -- px from the scroll frame's right edge to the channel
+local BAR_THUMB_MIN = 24        -- px, the shortest the thumb gets
+local BAR_THUMB_INSET = 2       -- px between the thumb and the channel's sides
+local BAR_WHEEL_STEP = 40       -- px per mouse wheel notch over the bar, if the template's can't be used
+local BAR_CHANNEL = { 0, 0, 0, 0.35 }          -- inside the channel
+local BAR_THUMB = { 0.45, 0.45, 0.47, 1 }
+local BAR_THUMB_LIT = { 0.53, 0.53, 0.55, 1 }    -- while hovered or dragged (was 0.7, too strong)
 local SHADOW_ROWS = 6         -- px, the shadow under the top line
 local SHADOW_ALPHA = 0.45     -- its darkness right under the line
 local SHADOW_TAPER = 24       -- px over which its ends fade in, at the top
 local SHADOW_TAPER_STEP = 10  -- and that much more on each row down, so it narrows
 
+-- NOH's scroll bar. The template's own bar redraws its arrows and thumb whenever the scroll range
+-- changes, and with the page re-laid out on load and on every resize that left parts of it
+-- missing now and then; so it is kept (the scroll frame is left exactly as the template makes it)
+-- but invisible and unclickable, and this one is drawn beside it. It reads only the scroll frame's
+-- offset and range, and scrolls through the template's bar (so the two never disagree), or the
+-- scroll frame if that bar is missing.
+local function ScrollTo(offset)
+    local range = tonumber(scroll:GetVerticalScrollRange()) or 0
+    offset = math.max(0, math.min(range, offset))
+    local gameBar = rawget(scroll, "ScrollBar")
+    if gameBar and gameBar.SetValue then gameBar:SetValue(offset) else scroll:SetVerticalScroll(offset) end
+end
+
+-- Sizes and places the thumb: as tall as the share of the page in view, as far down as the page is
+-- scrolled. Hidden while everything fits.
+local function UpdateScrollBar()
+    if not scrollBar then return end
+    local range = tonumber(scroll:GetVerticalScrollRange()) or 0
+    local view = scroll:GetHeight() or 0
+    local track = (scrollBar:GetHeight() or 0) - 2 * BAR_THUMB_INSET
+    if range <= 0.5 or view <= 0 or track <= 0 then
+        scrollBar.thumb:Hide()
+        scrollBar:SetAlpha(0)
+        scrollBar:EnableMouse(false)
+        return
+    end
+    scrollBar:SetAlpha(1)
+    scrollBar:EnableMouse(true)
+    local thumbHeight = math.min(track, math.max(BAR_THUMB_MIN, track * view / (view + range)))
+    local offset = math.max(0, math.min(range, tonumber(scroll:GetVerticalScroll()) or 0))
+    local thumb = scrollBar.thumb
+    thumb:SetHeight(thumbHeight)
+    thumb:ClearAllPoints()
+    thumb:SetPoint("TOP", scrollBar, "TOP", 0, -(BAR_THUMB_INSET + (track - thumbHeight) * offset / range))
+    thumb:Show()
+end
+
+local function CreateScrollBar()
+    -- The template's bar: invisible and unclickable, as before the Glow box made the page scroll.
+    local gameBar = rawget(scroll, "ScrollBar")
+    if gameBar then
+        gameBar:SetAlpha(0)
+        gameBar:EnableMouse(false)
+        for _, key in ipairs({ "ScrollUpButton", "ScrollDownButton" }) do
+            local button = rawget(gameBar, key)
+            if button then button:EnableMouse(false) end
+        end
+    end
+
+    local bar = CreateFrame("Frame", nil, page)
+    bar:SetPoint("TOPLEFT", scroll, "TOPRIGHT", BAR_X, 0)
+    bar:SetPoint("BOTTOMLEFT", scroll, "BOTTOMRIGHT", BAR_X, 0)
+    bar:SetWidth(BAR_WIDTH)
+    bar:SetFrameLevel(scroll:GetFrameLevel() + 10)
+    scrollBar = bar
+    -- The channel: a see-through dark strip.
+    local channel = bar:CreateTexture(nil, "BACKGROUND")
+    channel:SetAllPoints()
+    channel:SetColorTexture(BAR_CHANNEL[1], BAR_CHANNEL[2], BAR_CHANNEL[3], BAR_CHANNEL[4])
+
+    local thumb = CreateFrame("Frame", nil, bar)
+    thumb:SetWidth(BAR_WIDTH - 2 * BAR_THUMB_INSET) -- sits inside the outline, with a gap
+    thumb:SetFrameLevel(bar:GetFrameLevel() + 1)
+    thumb:EnableMouse(true)
+    local thumbFill = thumb:CreateTexture(nil, "ARTWORK")
+    thumbFill:SetAllPoints()
+    bar.thumb = thumb
+
+    local hovered, dragging = false, false
+    local function ColourThumb()
+        local colour = (hovered or dragging) and BAR_THUMB_LIT or BAR_THUMB
+        thumbFill:SetColorTexture(colour[1], colour[2], colour[3], colour[4])
+    end
+    ColourThumb()
+    local function CursorY()
+        local _, y = GetCursorPosition()
+        return y / bar:GetEffectiveScale()
+    end
+
+    -- Dragging the thumb: the page moves as far, in its own terms, as the thumb does in the track.
+    local startY, startOffset
+    thumb:SetScript("OnEnter", function() hovered = true ColourThumb() end)
+    thumb:SetScript("OnLeave", function() hovered = false ColourThumb() end)
+    thumb:SetScript("OnMouseDown", function(_, button)
+        if button ~= "LeftButton" then return end
+        dragging, startY = true, CursorY()
+        startOffset = tonumber(scroll:GetVerticalScroll()) or 0
+        ColourThumb()
+    end)
+    thumb:SetScript("OnMouseUp", function()
+        dragging = false
+        ColourThumb()
+    end)
+    thumb:SetScript("OnUpdate", function()
+        if not dragging then return end
+        if not IsMouseButtonDown("LeftButton") then
+            dragging = false
+            ColourThumb()
+            return
+        end
+        local range = tonumber(scroll:GetVerticalScrollRange()) or 0
+        local travel = bar:GetHeight() - 2 * BAR_THUMB_INSET - thumb:GetHeight()
+        if range <= 0 or travel <= 0 then return end
+        ScrollTo(startOffset + (startY - CursorY()) * range / travel)
+    end)
+
+    -- Clicking the channel above or below the thumb moves a page's height that way.
+    bar:EnableMouse(true)
+    bar:SetScript("OnMouseDown", function(_, button)
+        if button ~= "LeftButton" then return end
+        local offset = tonumber(scroll:GetVerticalScroll()) or 0
+        local view = scroll:GetHeight() or 0
+        local thumbTop = thumb:GetTop()
+        if thumbTop and CursorY() > thumbTop then
+            ScrollTo(offset - view)
+        else
+            ScrollTo(offset + view)
+        end
+    end)
+    -- The mouse wheel over the bar scrolls as it does over the page.
+    bar:EnableMouseWheel(true)
+    bar:SetScript("OnMouseWheel", function(_, delta)
+        local wheel = scroll:GetScript("OnMouseWheel")
+        if wheel then
+            wheel(scroll, delta)
+        else
+            ScrollTo((tonumber(scroll:GetVerticalScroll()) or 0) - delta * BAR_WHEEL_STEP)
+        end
+    end)
+    bar:SetScript("OnSizeChanged", UpdateScrollBar)
+    bar:SetScript("OnShow", UpdateScrollBar)
+    UpdateScrollBar()
+end
+
 -- Shows the top line while there's more above to scroll back to, and the bottom one while there's
--- more below.
+-- more below. NOH's scroll bar follows along.
 local function UpdateScrollRules()
+    UpdateScrollBar()
     if not scrollRules then return end
     local offset = tonumber(scroll:GetVerticalScroll()) or 0
     local range = tonumber(scroll:GetVerticalScrollRange()) or 0
@@ -120,7 +266,7 @@ local function RefreshPage()
         box.frame:SetPoint("TOPLEFT", box.container, "TOPLEFT", x, y)
         box.frame:SetWidth(frameWidth)
         local padY = box.plain and PLAIN_PAD or BOX_PAD
-        local padX = box.padX or (box.plain and 0 or BOX_PAD)
+        local padX = box.padX or (box.plain and 0 or BOX_PAD_X)
         local height = Stack(box.rows, box.frame, padX, -padY, frameWidth - padX * 2)
             + padY * 2
         box.frame:SetHeight(height)
@@ -294,6 +440,12 @@ end
 -- Everything under the description is greyed out and unclickable while the add-on is off.
 local function PageEnabled()
     return ns.db.enabled
+end
+
+-- The Glow box is greyed out and unclickable too while no group is ticked with its sparkle on: its
+-- previews then show one grey sparkle on greyscale sample plates.
+local function GlowEnabled()
+    return PageEnabled() and ns.PreviewSparkleColors() ~= nil
 end
 
 -- Returns a function that greys the text out (false) or gives it back its own colour (true).
@@ -507,7 +659,9 @@ local function AddCheckbox(label, note, get, set, font, tooltip, available)
     return row
 end
 
-local function AddHeader(label, description)
+-- enabled: what decides whether it is greyed out, if not PageEnabled.
+local function AddHeader(label, description, enabled)
+    enabled = enabled or PageEnabled
     local row = AddRow(24)
     local text = Text(row, "GameFontNormal")
     -- 1 point bigger than the game's normal font.
@@ -516,7 +670,7 @@ local function AddHeader(label, description)
     text:SetPoint("BOTTOMLEFT", 0, 4)
     text:SetText(label)
     local SetTextEnabled = Greyable(text)
-    refreshers[#refreshers + 1] = function() SetTextEnabled(PageEnabled()) end
+    refreshers[#refreshers + 1] = function() SetTextEnabled(enabled()) end
 
     -- A short description under the title: smaller, and soft grey, not bright white.
     -- description: text, or a function returning it (updated whenever the page refreshes).
@@ -535,7 +689,7 @@ local function AddHeader(label, description)
         local SetNoteEnabled = Greyable(note)
         refreshers[#refreshers + 1] = function()
             Describe()
-            SetNoteEnabled(PageEnabled())
+            SetNoteEnabled(enabled())
         end
     end
     row.text = text
@@ -591,7 +745,7 @@ local function InlineToggle(parent, label, get, set, radio, font)
     return toggle
 end
 
--- "Modifier Keys:" (gold, like a section title) followed by Shift, Ctl and Alt on one
+-- "Modifier Keys:" (gold, like a section title) followed by Shift, Control and Alt on one
 -- line. All ticked keys must be held together. Returns the row and how wide the keys are.
 local function AddModifierToggles()
     local db = ns.db
@@ -651,7 +805,8 @@ local function AddModifierToggles()
 end
 
 -- A group's sparkle switch: a little cluster of stars (like the sparkles emoji, which the game's
--- fonts can't draw) at the far right of the group's row, shown while the group is ticked. In the
+-- fonts can't draw) at the far right of the group's row, greyed out and unclickable while the
+-- group is unticked. In the
 -- group's sparkle colour while on. While off they look pressed into the page: very dark, shading
 -- lighter towards the bottom of each star (lit from below, inside the star only), so they can't be
 -- mistaken for a pale colour like the party blue.
@@ -758,8 +913,8 @@ local function AddSparkleToggle(row, info)
     local function Paint()
         local ticked = db.relationships[info.key] and true or false
         local on = ticked and db.sparkles[info.key] and PageEnabled()
-        button:SetShown(ticked)
-        local hovered = button:IsEnabled() and button:IsMouseOver()
+        local usable = ticked and PageEnabled()
+        local hovered = usable and button:IsMouseOver()
         if on then
             local bright = hovered and 1.15 or 1
             local r, g, b = info.sparkle[1] * bright, info.sparkle[2] * bright, info.sparkle[3] * bright
@@ -767,7 +922,7 @@ local function AddSparkleToggle(row, info)
                 star:SetVertexColor(math.min(1, r), math.min(1, g), math.min(1, b))
             end
         else
-            local shade = PageEnabled() and STAR_OFF or STAR_DISABLED
+            local shade = usable and STAR_OFF or STAR_DISABLED
             local lift = hovered and STAR_OFF_HOVER or 0
             local bottom, top = shade.bottom + lift, shade.top + lift
             for _, star in ipairs(stars) do
@@ -794,7 +949,9 @@ local function AddSparkleToggle(row, info)
         HideTooltip()
     end)
     refreshers[#refreshers + 1] = function()
-        button:SetEnabled(PageEnabled())
+        -- Unticked groups keep their switch, greyed out and unclickable (it was hidden until the
+        -- user asked for it disabled instead).
+        button:SetEnabled(PageEnabled() and db.relationships[info.key] and true or false)
         Paint()
     end
     Paint()
@@ -809,7 +966,8 @@ local GLOW_SLIDERS = {
 }
 local CARD_SLIDER_ROW = 22   -- px, one slider's line
 local CARD_SLIDER_PAD = 4    -- px round the sliders inside the card (halved from 8, the user's request)
-local CARD_SLIDERS_HEIGHT = CARD_SLIDER_PAD * 2 + CARD_SLIDER_ROW * #GLOW_SLIDERS
+local CARD_EDGE_PAD = 4      -- px of extra room at the card's top and bottom edges (the user's request)
+local CARD_SLIDERS_HEIGHT = CARD_SLIDER_PAD * 2 + CARD_SLIDER_ROW * #GLOW_SLIDERS + CARD_EDGE_PAD
 local CARD_INSET = 12         -- px in from the card's left and right edges for its name and sliders
 local CARD_LABEL_WIDTH = 52  -- px for the labels, so the sliders line up
 
@@ -856,7 +1014,7 @@ local function AddCardSliders(card, styleKey)
             end
         end)
         refreshers[#refreshers + 1] = function()
-            local enabled = PageEnabled()
+            local enabled = GlowEnabled()
             local value = ns.GetGlowSetting(info.kind, styleKey)
             slider:SetValue(value)
             number:SetText(value)
@@ -874,9 +1032,15 @@ local function AddCardSliders(card, styleKey)
     end
 end
 
--- The colours the previews sparkle in, or nil for none (see ns.PreviewSparkleColors in Core.lua):
--- with no group ticked with its sparkle on, the previews show no sparkle.
-local function PreviewColors() return ns.PreviewSparkleColors() end
+-- The colours the previews sparkle in (see ns.PreviewSparkleColors in Core.lua): with no group
+-- ticked with its sparkle on, one grey sparkle, as if one group's were on, on greyscale plates.
+-- Returns the colours and whether they are the grey stand-in.
+local PREVIEW_GREY = { { 0.6, 0.6, 0.6 } }
+local function PreviewColors()
+    local colors = ns.PreviewSparkleColors()
+    if colors then return colors, false end
+    return PREVIEW_GREY, true
+end
 
 -- The Glow box's looks, side by side: each a sample plate for your own character, in the look the
 -- hover plate uses now (ForeverUI's or the game's, ns.NewPreviewPlate in Card.lua), with that
@@ -897,6 +1061,53 @@ local function PreviewCardSize(plateWidth, plateHeight)
     return plateWidth + edge, plateHeight + edge / 2
 end
 local CHOSEN_BORDER = BLUE -- the tooltips' body text blue (was the game's gold)
+-- The cards' rounded corners, to match the boxes': how far each pixel row at the top (and, mirrored,
+-- the bottom) is cut in from the sides, outermost row first. { 2, 1 } is a radius of about 4 px.
+local CARD_CORNER = { 2, 1 }
+
+-- A rounded rectangle filling frame, built from flat strips that never overlap (so a see-through
+-- colour stays even), with a 1 px outline that follows the corners. Returns the fill strips and
+-- the outline strips.
+local function AddRoundedRect(frame, corner)
+    local rows = #corner
+    local fills, edges = {}, {}
+    local function Strip(list, layer, a, ax, ay, b, bx, by, width, height)
+        local strip = frame:CreateTexture(nil, layer)
+        strip:SetPoint(a, ax, ay)
+        if b then strip:SetPoint(b, bx, by) end
+        if width then strip:SetWidth(width) end
+        if height then strip:SetHeight(height) end
+        list[#list + 1] = strip
+    end
+    -- Fill: the full-width middle, then one row per corner step at the top and bottom.
+    Strip(fills, "BACKGROUND", "TOPLEFT", 0, -rows, "BOTTOMRIGHT", 0, rows)
+    for k, cut in ipairs(corner) do
+        Strip(fills, "BACKGROUND", "TOPLEFT", cut, -(k - 1), "TOPRIGHT", -cut, -(k - 1), nil, 1)
+        Strip(fills, "BACKGROUND", "BOTTOMLEFT", cut, k - 1, "BOTTOMRIGHT", -cut, k - 1, nil, 1)
+    end
+    -- Outline: the four straight sides, then the steps round each corner.
+    Strip(edges, "BORDER", "TOPLEFT", corner[1], 0, "TOPRIGHT", -corner[1], 0, nil, 1)
+    Strip(edges, "BORDER", "BOTTOMLEFT", corner[1], 0, "BOTTOMRIGHT", -corner[1], 0, nil, 1)
+    Strip(edges, "BORDER", "TOPLEFT", 0, -rows, "BOTTOMLEFT", 0, rows, 1)
+    Strip(edges, "BORDER", "TOPRIGHT", 0, -rows, "BOTTOMRIGHT", 0, rows, 1)
+    for k = 2, rows do
+        local x, width = corner[k], math.max(1, corner[k - 1] - corner[k])
+        local y = k - 1
+        Strip(edges, "BORDER", "TOPLEFT", x, -y, nil, nil, nil, width, 1)
+        Strip(edges, "BORDER", "TOPRIGHT", -x, -y, nil, nil, nil, width, 1)
+        Strip(edges, "BORDER", "BOTTOMLEFT", x, y, nil, nil, nil, width, 1)
+        Strip(edges, "BORDER", "BOTTOMRIGHT", -x, y, nil, nil, nil, width, 1)
+    end
+    -- The last step down to the straight sides.
+    if rows > 0 and corner[rows] > 1 then
+        local x, width, y = 1, corner[rows] - 1, rows - 1
+        Strip(edges, "BORDER", "TOPLEFT", x, -y, nil, nil, nil, width, 1)
+        Strip(edges, "BORDER", "TOPRIGHT", -x, -y, nil, nil, nil, width, 1)
+        Strip(edges, "BORDER", "BOTTOMLEFT", x, y, nil, nil, nil, width, 1)
+        Strip(edges, "BORDER", "BOTTOMRIGHT", -x, y, nil, nil, nil, width, 1)
+    end
+    return fills, edges
+end
 
 local function AddStylePicker()
     local db = ns.db
@@ -904,22 +1115,16 @@ local function AddStylePicker()
     -- Space under the description to match the other boxes, where the checkbox art leaves about
     -- 5 px empty above each box (BOX_ART_INSET): 3 px plus the usual 2 px gap between rows.
     AddRow(3)
-    local row = AddRow(select(2, PreviewCardSize(plateWidth, plateHeight)) + CARD_SLIDERS_HEIGHT)
+    local row = AddRow(select(2, PreviewCardSize(plateWidth, plateHeight)) + CARD_SLIDERS_HEIGHT
+        + CARD_EDGE_PAD)
     local cards = {}
     for _, style in ipairs(ns.SPARKLE_STYLES) do
         local card = CreateFrame("Frame", nil, row)
-        local bg = card:CreateTexture(nil, "BACKGROUND")
-        bg:SetAllPoints()
-        -- A 1 px border, shown on the chosen look.
-        local edges = {}
-        for _, side in ipairs({ { "TOPLEFT", "TOPRIGHT" }, { "BOTTOMLEFT", "BOTTOMRIGHT" },
-                { "TOPLEFT", "BOTTOMLEFT" }, { "TOPRIGHT", "BOTTOMRIGHT" } }) do
-            local edge = card:CreateTexture(nil, "BORDER")
-            edge:SetPoint(side[1])
-            edge:SetPoint(side[2])
-            if side[1]:sub(1, 3) == side[2]:sub(1, 3) then edge:SetHeight(1) else edge:SetWidth(1) end
+        -- Its background, with rounded corners like the boxes', and a 1 px border round it, shown
+        -- on the chosen look.
+        local fills, edges = AddRoundedRect(card, CARD_CORNER)
+        for _, edge in ipairs(edges) do
             edge:SetColorTexture(CHOSEN_BORDER[1], CHOSEN_BORDER[2], CHOSEN_BORDER[3], 0.8)
-            edges[#edges + 1] = edge
         end
 
         -- The sample plate, in the middle of the card's top part (its sliders below).
@@ -927,14 +1132,14 @@ local function AddStylePicker()
         local title = Text(card, "GameFontHighlight") -- white
         local titleFont, titleSize, titleFlags = title:GetFont()
         if titleFont and titleSize then title:SetFont(titleFont, titleSize + 1, titleFlags) end
-        title:SetPoint("TOPLEFT", CARD_INSET, -6)
+        title:SetPoint("TOPLEFT", CARD_INSET, -6 - CARD_EDGE_PAD)
         title:SetPoint("RIGHT", card, "RIGHT", -CARD_INSET, 0)
         title:SetJustifyH("LEFT")
         title:SetWordWrap(false)
         title:SetText(style.label)
         local SetTitleEnabled = Greyable(title)
         local stage = CreateFrame("Frame", nil, card)
-        stage:SetPoint("TOPLEFT")
+        stage:SetPoint("TOPLEFT", 0, -CARD_EDGE_PAD)
         stage:SetPoint("BOTTOMRIGHT", card, "BOTTOMRIGHT", 0, CARD_SLIDERS_HEIGHT)
         local sample = ns.NewPreviewPlate(stage)
         card.FitSliders = AddCardSliders(card, style.key)
@@ -943,15 +1148,25 @@ local function AddStylePicker()
 
         local function Paint()
             local chosen = db.sparkleStyle == style.key
-            local hovered = PageEnabled() and card:IsMouseOver()
-            bg:SetColorTexture(1, 1, 1, chosen and 0.08 or (hovered and 0.06 or 0.03))
-            for _, edge in ipairs(edges) do edge:SetShown(chosen and PageEnabled()) end
+            local live = GlowEnabled()
+            local hovered = live and card:IsMouseOver()
+            local alpha = chosen and 0.08 or (hovered and 0.06 or 0.03)
+            for _, fill in ipairs(fills) do fill:SetColorTexture(1, 1, 1, alpha) end
+            -- The chosen look's border: blue, or grey while the box is greyed out (NOH on).
+            for _, edge in ipairs(edges) do
+                if live then
+                    edge:SetColorTexture(CHOSEN_BORDER[1], CHOSEN_BORDER[2], CHOSEN_BORDER[3], 0.8)
+                else
+                    edge:SetColorTexture(0.5, 0.5, 0.5, 0.8)
+                end
+                edge:SetShown(chosen and PageEnabled())
+            end
         end
         card:EnableMouse(true)
         card:SetScript("OnEnter", Paint)
         card:SetScript("OnLeave", Paint)
         card:SetScript("OnMouseUp", function(_, button)
-            if button == "LeftButton" and PageEnabled() and db.sparkleStyle ~= style.key then
+            if button == "LeftButton" and GlowEnabled() and db.sparkleStyle ~= style.key then
                 db.sparkleStyle = style.key
                 ns.Refresh()
                 RefreshPage()
@@ -960,21 +1175,22 @@ local function AddStylePicker()
         cards[#cards + 1] = card
         refreshers[#refreshers + 1] = function()
             Paint()
-            SetTitleEnabled(PageEnabled())
+            SetTitleEnabled(GlowEnabled())
+            local colors, grey = PreviewColors()
             -- Guarded: a failure here would stop the rest of the page laying itself out.
-            local ok, region, bar, width, height = pcall(sample.Refresh, sample)
+            local ok, region, bar, width, height = pcall(sample.Refresh, sample, grey)
             if ok and width and height and width > 0 and height > 0 then plateWidth, plateHeight = width, height end
-            local colors = ok and region and PreviewColors()
-            if colors then sparkle:Cover(region, colors, nil, bar) end
-            sparkle:SetShown(colors and true or false)
-            sparkle.alphaScale = PageEnabled() and 1 or 0.35 -- times the Intensity slider's
+            if ok and region then sparkle:Cover(region, colors, nil, bar) end
+            sparkle:SetShown(ok and region and true or false)
+            -- Times the Intensity slider's.
+            sparkle.alphaScale = (PageEnabled() and not grey) and 1 or (PageEnabled() and 0.6 or 0.35)
         end
     end
     -- As many cards to a line as fit without a glow running past its card's sides; the rest wrap
     -- onto more lines.
     row.OnWidth = function(width)
         local fullWidth, cardHeight = PreviewCardSize(plateWidth, plateHeight)
-        cardHeight = cardHeight + CARD_SLIDERS_HEIGHT
+        cardHeight = cardHeight + CARD_SLIDERS_HEIGHT + CARD_EDGE_PAD
         local minWidth = fullWidth * PREVIEW_NARROWEST
         local columns = math.floor((width + PREVIEW_GAP) / (minWidth + PREVIEW_GAP))
         columns = math.max(1, math.min(#cards, columns))
@@ -1024,6 +1240,7 @@ function ns.CreateOptions()
     content = CreateFrame("Frame", nil, scroll)
     content:SetSize(WIDTH + 24, 400)
     scroll:SetScrollChild(content)
+    CreateScrollBar()
     -- A thin line along the top and bottom edges of the scrolling area, each shown while the
     -- content runs past that edge; just outside the edge (the content is cut off there, so none
     -- of it can show beyond the line), as wide as the boxes.
@@ -1182,18 +1399,18 @@ function ns.CreateOptions()
     -- These add to the unit types above: a ticked group shows even if its type is unticked.
     StartBox()
     local revealHeader = AddHeader("Groups", function()
-        -- With Always Show on, in the ForeverUI note's blue (but grey with the rest of the page).
+        -- With Always On on, in the ForeverUI note's blue (but grey with the rest of the page).
         if db.revealAlways then
-            local text = "Nearby members of the selected group will be displayed all of the time."
+            local text = "Nearby members of the selected group will display their nameplates all of the time."
             return PageEnabled() and (BLUE_CODE .. text .. "|r") or text
         end
-        return "Nearby members of the selected group will all reveal their nameplate when hovering "
+        return "Nearby members of a group will reveal their nameplate on hovering "
             .. "over one member."
     end)
-    -- "Always Show", at the right end of the title row: one choice for every group. Off,
+    -- "Always On" (was "Always Show"), at the right end of the title row: one choice for every group. Off,
     -- hovering a member shows every nearby member's nameplate; on, nearby members always have
     -- theirs.
-    local alwaysShow = InlineToggle(revealHeader, "Always Show",
+    local alwaysShow = InlineToggle(revealHeader, "Always On",
         function() return db.revealAlways end,
         function(on) db.revealAlways = on end)
     alwaysShow:SetPoint("RIGHT", revealHeader, "BOTTOMRIGHT", 0, 10) -- level with the title
@@ -1206,34 +1423,11 @@ function ns.CreateOptions()
         alwaysShow.SetToggleEnabled(PageEnabled() and anyTicked)
     end
     for _, info in ipairs(ns.RELATIONSHIPS) do
-        -- Group and Raid Subgroup: ticking either unticks the other, and its label is struck
-        -- through while the other is ticked.
-        local partner
-        for _, other in ipairs(ns.RELATIONSHIPS) do
-            if other.coveredBy == info.key then partner = other.key end
-        end
-        partner = info.coveredBy or partner
         local row = AddCheckbox(info.label, nil,
             function() return db.relationships[info.key] end,
-            function(on)
-                db.relationships[info.key] = on
-                if on and partner then db.relationships[partner] = false end
-            end,
+            function(on) db.relationships[info.key] = on end,
             nil, info.tooltip)
         if info.sparkle then AddSparkleToggle(row, info) end
-        if partner then
-            local strike = row:CreateTexture(nil, "OVERLAY")
-            strike:SetHeight(1)
-            strike:SetPoint("LEFT", row.text, "LEFT", -1, 0)
-            refreshers[#refreshers + 1] = function()
-                local struck = db.relationships[partner] and true or false
-                strike:SetShown(struck)
-                if struck then
-                    strike:SetWidth(math.min(row.text:GetStringWidth(), row.text:GetWidth()) + 2)
-                    strike:SetColorTexture(row.text:GetTextColor())
-                end
-            end
-        end
     end
 
     StartPartnerBox()
@@ -1247,90 +1441,17 @@ function ns.CreateOptions()
     AddCheckbox("Towns", nil,
         function() return db.disableInTown end,
         function(on) db.disableInTown = on end)
-    AddCheckbox("Combat", nil,
-        function() return db.disableInCombat end,
-        function(on) db.disableInCombat = on end)
-
-    -- Which box wins when both apply (a ticked person, hovered in a ticked place): just under
-    -- the two boxes, outside any border, indented in line with their contents.
-    StartBox(true)
-    currentBox.padX = BOX_PAD
-    currentBox.tuck = BOX_GAP - 4 -- 4 px below the boxes instead of the usual gap
-    local priority = AddRow(28)
-    local section = currentBox.frame -- its tooltip shows to the left of this
-    local priorityGroup = CreateFrame("Frame", nil, priority)
-    priorityGroup:SetPoint("LEFT")
-    local priorityLabel = Text(priorityGroup, "GameFontNormal")
-    priorityLabel:SetPoint("LEFT", 0, 0)
-    priorityLabel:SetWordWrap(false)
-    priorityLabel:SetText("Override Behavior:")
-    local peopleWin = InlineToggle(priorityGroup, "People Win",
-        function() return db.peopleWin end,
-        function() db.peopleWin = true end, true)
-    peopleWin:SetPoint("LEFT", priorityLabel, "RIGHT", 10, 0)
-    local placesWin = InlineToggle(priorityGroup, "Places Win",
-        function() return not db.peopleWin end,
-        function() db.peopleWin = false end, true)
-    placesWin:SetPoint("LEFT", peopleWin, "RIGHT", 14, 0)
-    -- Explains the choice. Shows on hovering any part of it (the label, either button or the
-    -- space between), even while it's greyed out.
-    -- The option names are in the game's gold, and what follows each is blue.
-    -- Both colours are set outright: |r alone left the rest of the line gold.
-    local function Option(name, text)
-        return NORMAL_FONT_COLOR_CODE .. name .. "|r" .. BLUE_CODE .. " " .. text .. "|r"
-    end
-    local function ShowPriorityHelp()
-        ShowTooltip(priorityGroup, section, "Override Behavior",
-            "Sometimes a ticked person is in a ticked place, like a guild member "
-            .. "in a dungeon. Choose which one decides.\n\n"
-            .. Option("People Win:", "they still get the plate.") .. "\n"
-            .. Option("Places Win:", "they get no plate there."))
-    end
-    -- Moving between the parts stays inside the feature: no flicker.
-    local function HidePriorityHelp()
-        if priorityGroup:IsMouseOver() then return end
-        HideTooltip()
-    end
-    priorityGroup:EnableMouse(true)
-    priorityGroup:SetScript("OnEnter", ShowPriorityHelp)
-    priorityGroup:SetScript("OnLeave", HidePriorityHelp)
-    for _, toggle in ipairs({ peopleWin, placesWin }) do
-        toggle.box:SetMotionScriptsWhileDisabled(true) -- hover still counts while greyed out
-        for _, part in ipairs({ toggle, toggle.box }) do
-            part:HookScript("OnEnter", ShowPriorityHelp)
-            part:HookScript("OnLeave", HidePriorityHelp)
-        end
-    end
-    priority.OnWidth = function()
-        priorityGroup:SetSize(priorityLabel:GetStringWidth() + 10 + peopleWin:GetWidth() + 14
-            + placesWin:GetWidth(), 28)
-    end
-
-    -- Only matters when both sections have something ticked (and the add-on is on); greyed out
-    -- otherwise.
-    local function AnyTicked(tbl, keys)
-        for _, key in ipairs(keys) do
-            if tbl[key] then return true end
-        end
-        return false
-    end
-    local personKeys = {}
-    for _, info in ipairs(ns.RELATIONSHIPS) do personKeys[#personKeys + 1] = info.key end
-    refreshers[#refreshers + 1] = function()
-        local both = PageEnabled() and AnyTicked(db.relationships, personKeys)
-            and AnyTicked(db, { "disableInRaid", "disableInDungeon", "disableInTown", "disableInCombat" })
-        if both then
-            priorityLabel:SetTextColor(NORMAL_FONT_COLOR.r, NORMAL_FONT_COLOR.g, NORMAL_FONT_COLOR.b)
-        else
-            priorityLabel:SetTextColor(0.5, 0.5, 0.5)
-        end
-        placesWin.SetToggleEnabled(both)
-        peopleWin.SetToggleEnabled(both)
+    -- Combat: hidden for now (ns.SHOW_COMBAT_OPTION in Core.lua).
+    if ns.SHOW_COMBAT_OPTION then
+        AddCheckbox("Combat", nil,
+            function() return db.disableInCombat end,
+            function(on) db.disableInCombat = on end)
     end
 
     -- The look of the group sparkles: how fast they go round, and which style.
     StartBox()
-    local glowHeader = AddHeader("Glow", "How the sparkles appear on group member's nameplate.")
+    local glowHeader = AddHeader("Group Nameplates Glow", "Groups that are enabled can also be highlighted via the glow animations. Each group gets blended in a unique way to the each animation.",
+        GlowEnabled)
     -- The sparkle icon (the Groups rows' star cluster) in gold before the title, grey with the
     -- rest of the page while NOH is off.
     local glowIcon = CreateFrame("Frame", nil, glowHeader)
@@ -1341,7 +1462,7 @@ function ns.CreateOptions()
     local glowStars = {}
     for _, s in ipairs(STARS) do glowStars[#glowStars + 1] = Star(glowIcon, s[1], s[2], s[3]) end
     refreshers[#refreshers + 1] = function()
-        local gold = PageEnabled()
+        local gold = GlowEnabled()
         for _, star in ipairs(glowStars) do
             if gold then star:SetVertexColor(1, 0.82, 0) else star:SetVertexColor(0.5, 0.5, 0.5) end
         end
@@ -1364,13 +1485,16 @@ function ns.CreateOptions()
     -- Closing the Options window (or moving to another page) takes NOH's tooltip with it: it's
     -- parented to UIParent, so it would otherwise stay on screen.
     page:SetScript("OnHide", HideTooltip)
+    local fuiPlatesOn = nil
     page:SetScript("OnUpdate", function(_, elapsed)
         sinceCheck = sinceCheck + elapsed
         if sinceCheck < 0.25 then return end
         sinceCheck = 0
         local now = ns.ForeverUITooltipAtCursor()
-        if now ~= tooltipAtCursor then
-            tooltipAtCursor = now
+        -- ForeverUI's nameplates switched on or off: the previews change look.
+        local fuiPlates = ns.ForeverUIPlatesOn()
+        if now ~= tooltipAtCursor or fuiPlates ~= fuiPlatesOn then
+            tooltipAtCursor, fuiPlatesOn = now, fuiPlates
             RefreshPage()
         end
     end)
@@ -1468,9 +1592,19 @@ local WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT = 420, 360
 local WINDOW_MAX_WIDTH = POPOUT_WIDTH + PAGE_LEFT + BOX_PAD * 2 + 4 + 30 + 8
 local WINDOW_MAX_HEIGHT = 2000
 local WINDOW_DEFAULT_WIDTH, WINDOW_DEFAULT_HEIGHT = 660, 640
+-- The resize grip in the bottom right corner: dots GRIP_DOT_SIZE px square, GRIP_DOT_STEP px apart,
+-- the nearest GRIP_INSET px in from the window's right and bottom edges.
+local GRIP_INSET = 9
+local GRIP_DOT_SIZE, GRIP_DOT_STEP = 2, 4
+local GRIP_HIT_SIZE, GRIP_HIT_INSET = 20, 4 -- the clickable square and how far in it sits
+local GRIP_COLOUR = { 0.55, 0.55, 0.55, 0.8 }
+local GRIP_COLOUR_LIT = { 0.95, 0.95, 0.95, 1 }
 
 -- Where the Options window's background sits inside its border, in case it can't be measured.
 local OPTIONS_BG_INSETS = { 2, -21, -2, 2 } -- left, top, right, bottom
+local OPTIONS_FILL = { 0.07, 0.07, 0.08 } -- solid dark under the copied background
+local OPTIONS_FILL_INSET = 4 -- how far the fill stays in from the art's sides and bottom
+local OPTIONS_ART_SHIFT = 6 -- px the art starts further in on the left, to stay behind the border
 
 -- The game's Options window look on frame: its background texture and its border (a nine-slice
 -- layout), copied from SettingsPanel so they match whatever this client draws. False if they
@@ -1491,7 +1625,7 @@ local function StyleLikeOptions(frame)
         if not source then return false end
     end
 
-    local texture = frame:CreateTexture(nil, "BACKGROUND", nil, -8)
+    local texture = frame:CreateTexture(nil, "BACKGROUND", nil, -7)
     local atlas = source:GetAtlas()
     if atlas then
         texture:SetAtlas(atlas, false)
@@ -1515,8 +1649,24 @@ local function StyleLikeOptions(frame)
     if ok and l and math.abs(l) < 40 and math.abs(t) < 60 and math.abs(r) < 40 and math.abs(b) < 40 then
         insets = { l, t, r, b }
     end
+    -- Never past the fallback insets towards the outside: where the measured art reached the
+    -- window's edge, its dark shadow-like rim showed as a line outside the left border.
+    insets = { math.max(insets[1], OPTIONS_BG_INSETS[1]), insets[2],
+        math.min(insets[3], OPTIONS_BG_INSETS[3]), math.max(insets[4], OPTIONS_BG_INSETS[4]) }
+    -- The art's left edge sat past the border's visible left edge, so a strip of it (dark at the
+    -- top, fading down with the art's own shading) showed as a line outside the window. Start it
+    -- OPTIONS_ART_SHIFT px further in on the left, behind the border.
+    insets[1] = insets[1] + OPTIONS_ART_SHIFT
     texture:SetPoint("TOPLEFT", frame, "TOPLEFT", insets[1], insets[2])
     texture:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", insets[3], insets[4])
+    -- A solid fill under it: the copied art has see-through parts (a stepped patch at the bottom
+    -- left, where the Options window has other things over it), which showed the world through.
+    local fill = frame:CreateTexture(nil, "BACKGROUND", nil, -8)
+    fill:SetColorTexture(OPTIONS_FILL[1], OPTIONS_FILL[2], OPTIONS_FILL[3], 1)
+    -- Pulled in from the sides and bottom, so it stays under the border: at the art's own edges
+    -- it showed as a dark line outside the window's left edge.
+    fill:SetPoint("TOPLEFT", texture, "TOPLEFT", OPTIONS_FILL_INSET, 0)
+    fill:SetPoint("BOTTOMRIGHT", texture, "BOTTOMRIGHT", -OPTIONS_FILL_INSET, OPTIONS_FILL_INSET)
 
     local nine = rawget(settingsPanel, "NineSlice")
     local layoutType = nine and rawget(nine, "layoutType")
@@ -1525,8 +1675,33 @@ local function StyleLikeOptions(frame)
         border:SetAllPoints()
         border:SetFrameLevel(frame:GetFrameLevel())
         if not pcall(NineSliceUtil.ApplyLayoutByName, border, layoutType) then border:Hide() end
+        frame.nohBorder = border
     end
+    frame.nohArt, frame.nohFill, frame.nohInsets = texture, fill, insets
     return true
+end
+
+-- Temporary (/noh edge): each call hides the next layer of the pop-out's look (art, fill, border,
+-- the page), then shows them all again. Says which is hidden and the art's insets.
+local edgeStep = 0
+function ns.CycleWindowLayers()
+    if not window or not window:IsShown() then return "open the pop-out window first." end
+    local layers = {
+        { "the background art", window.nohArt },
+        { "the dark fill", window.nohFill },
+        { "the border", window.nohBorder },
+        { "the settings page", page },
+    }
+    edgeStep = edgeStep % (#layers + 1) + 1
+    for i, layer in ipairs(layers) do
+        if layer[2] then layer[2]:SetShown(i ~= edgeStep) end
+    end
+    local insets = window.nohInsets
+    local where = insets and (" (art insets %.1f, %.1f, %.1f, %.1f)"):format(insets[1], insets[2], insets[3], insets[4]) or ""
+    local layer = layers[edgeStep]
+    if not layer then return "everything shown again" .. where .. "." end
+    if not layer[2] then return layer[1] .. " doesn't exist here; /noh edge again for the next." end
+    return "hiding " .. layer[1] .. where .. ". /noh edge again for the next."
 end
 
 local function SaveWindow()
@@ -1597,16 +1772,41 @@ local function CreateWindow()
     end
     close:SetScript("OnClick", function() window:Hide() end)
 
-    -- The bottom right corner resizes it.
+    -- The bottom right corner resizes it: six dots in a triangle (3, 2, 1), flat grey, brighter
+    -- while hovered or dragged. The dots sit GRIP_INSET px in from the corner, clear of the
+    -- border's inner shadow; the clickable area is bigger than the dots and reaches nearer the
+    -- corner, so it stays easy to grab.
     local grip = CreateFrame("Button", nil, window)
-    grip:SetSize(16, 16)
-    grip:SetPoint("BOTTOMRIGHT", -4, 4)
+    grip:SetSize(GRIP_HIT_SIZE, GRIP_HIT_SIZE)
+    grip:SetPoint("BOTTOMRIGHT", -GRIP_HIT_INSET, GRIP_HIT_INSET)
     grip:SetFrameLevel(window:GetFrameLevel() + 20)
-    grip:SetNormalTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up")
-    grip:SetHighlightTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Highlight")
-    grip:SetPushedTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Down")
-    grip:SetScript("OnMouseDown", function() window:StartSizing("BOTTOMRIGHT") end)
+    local dots = {}
+    local fromEdge = GRIP_INSET - GRIP_HIT_INSET
+    for across = 0, 2 do
+        for up = 0, 2 - across do
+            local dot = grip:CreateTexture(nil, "OVERLAY")
+            dot:SetSize(GRIP_DOT_SIZE, GRIP_DOT_SIZE)
+            dot:SetPoint("BOTTOMRIGHT", grip, "BOTTOMRIGHT",
+                -(fromEdge + across * GRIP_DOT_STEP), fromEdge + up * GRIP_DOT_STEP)
+            dots[#dots + 1] = dot
+        end
+    end
+    local hovered, sizing = false, false
+    local function ColourDots()
+        local colour = (hovered or sizing) and GRIP_COLOUR_LIT or GRIP_COLOUR
+        for _, dot in ipairs(dots) do dot:SetColorTexture(colour[1], colour[2], colour[3], colour[4]) end
+    end
+    ColourDots()
+    grip:SetScript("OnEnter", function() hovered = true ColourDots() end)
+    grip:SetScript("OnLeave", function() hovered = false ColourDots() end)
+    grip:SetScript("OnMouseDown", function()
+        sizing = true
+        ColourDots()
+        window:StartSizing("BOTTOMRIGHT")
+    end)
     grip:SetScript("OnMouseUp", function()
+        sizing = false
+        ColourDots()
         window:StopMovingOrSizing()
         SaveWindow()
     end)
@@ -1859,6 +2059,10 @@ SlashCmdList.NAMEPLATEONHOVER = function(msg)
         else
             print("|cff66ccffNameplates on Hover:|r test sparkles off.")
         end
+    elseif msg == "edge" then
+        -- Temporary: hides one layer of the pop-out's look at a time, to find what draws the dark
+        -- line outside its left edge.
+        print("|cff66ccffNameplates on Hover:|r " .. ns.CycleWindowLayers())
     elseif msg == "minimap" then
         ns.db.minimap.hide = not ns.db.minimap.hide
         ns.RefreshMinimapButton()

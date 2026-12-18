@@ -1,0 +1,16 @@
+// The NOH tester update server: a Worker that hands the latest tester build to updaters holding
+// a valid tester key. Builds live in the R2 bucket below; keys are the TESTER_KEYS secret, managed
+// by `npm run tester:add` / `tester:remove` (never by hand).
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "noh-updates",
+  "main": "worker/index.js",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  // Lets `npm run logs` and the dashboard show which tester fetched what.
+  "observability": { "enabled": true },
+  "r2_buckets": [
+    { "binding": "BUILDS", "bucket_name": "noh-tester-builds" }
+  ]
+}

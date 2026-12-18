@@ -6,3 +6,9 @@ CLAUDE.md
 HANDOFF.md
 *.png
 CURSEFORGE-RUNSHEET.md
+node_modules/
+.wrangler/
+.dev.vars
+tester/dist/
+tester/testers.json
+tester/local.json

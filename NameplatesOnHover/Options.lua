@@ -1374,6 +1374,144 @@ local function AddStylePicker()
 end
 
 ---------------------------------------------------------------------------
+-- Testers box (tester and dev builds only; see Channel.lua)
+---------------------------------------------------------------------------
+
+local TESTER_BUTTON_HEIGHT = 22
+local TESTER_BUTTON_GAP = 8
+
+-- A tester build's number (yyyymmddHHMM, UTC) as a date and time.
+local function BuildDate(build)
+    local s = tostring(build or "")
+    if #s ~= 12 then return s end
+    return ("%s-%s-%s %s:%s UTC"):format(s:sub(1, 4), s:sub(5, 6), s:sub(7, 8), s:sub(9, 10), s:sub(11, 12))
+end
+
+local function TesterStatus()
+    local lines = {}
+    if ns.CHANNEL == "dev" then
+        lines[1] = "Build: v" .. ns.VERSION .. ", dev (straight from the source folder)"
+        lines[2] = "Updater: not used by dev builds."
+    else
+        lines[1] = "Build: v" .. ns.VERSION .. ", tester build from " .. BuildDate(ns.BUILD)
+        local updater = ns.UPDATER
+        if type(updater) == "table" then
+            lines[2] = ("Updater: %s (last checked %s)."):format(tostring(updater.result or "?"),
+                updater.checked and date("%Y-%m-%d %H:%M", updater.checked) or "?")
+        else
+            lines[2] = "Updater: hasn't run yet. Install it from your tester kit, then /reload."
+        end
+    end
+    lines[3] = "The updater checks every hour; a new build takes effect after /reload."
+    return table.concat(lines, "\n")
+end
+
+-- What each button does, and the tooltip that says so. devOnly: only in dev builds (the source
+-- folder). Testers get Report a Problem alone: the others give results they couldn't easily send.
+-- The commands still work for everyone, and the report includes a plate recording or probe
+-- results when there are any, so a tester can be asked to run one and then send a report.
+local TESTER_ACTIONS = {
+    { label = "Report a Problem", tooltip = "Opens a window with your version, game client, settings and "
+        .. "NOH's last errors (and any recording you just made), all selected. Press Ctrl+C and paste it "
+        .. "into your message about the problem.",
+      run = function()
+          -- No email address, the user's choice: testers know who gave them their kit.
+          local instructions = "1. Press Ctrl+C (Cmd+C on a Mac) to copy the report below. It's already selected.\n"
+              .. "2. Write an email saying what went wrong and, if you can, the steps that make it happen.\n"
+              .. "3. Paste the report under your description and send it to the person who gave you your tester kit."
+          ns.ShowCopyWindow("NOH Problem Report", ns.ReportText(), {
+              tooltip = "Forget NOH's recent errors, plate recording and probe results, so your next "
+                  .. "report starts fresh. Your settings stay as they are.",
+              run = function()
+                  ns.db.testerErrors = {}
+                  ns.db.plateDump, ns.db.probeResult = nil, nil
+              end,
+          }, instructions)
+      end },
+    { label = "Probe", tooltip = "Runs /noh probe: counts the nameplates around you for a few seconds "
+        .. "(out of combat only), then opens its results.",
+      run = function() SlashCmdList.NAMEPLATEONHOVER("probe -r") end, devOnly = true },
+    { label = "Record Plate", tooltip = "Runs /noh dumpplate: records your target's game nameplate (or "
+        .. "any on screen). Report a Problem includes it until your next login.",
+      run = function() SlashCmdList.NAMEPLATEONHOVER("dumpplate") end, devOnly = true },
+    { label = "Debug", tooltip = "Runs /noh debug: prints to chat what NOH sees right now. To catch a hover, "
+        .. "type /noh debug with the mouse over a unit instead.",
+      run = function() SlashCmdList.NAMEPLATEONHOVER("debug") end, devOnly = true },
+}
+
+local function AddTestersBox()
+    StartBox()
+    local always = function() return true end
+    AddHeader("Testers", "Only tester builds have this box. Thank you for trying NOH early.", always)
+    local section = currentBox.frame
+
+    -- Which build this is, and what the updater last did.
+    local statusRow = AddRow(40)
+    local status = Text(statusRow, "GameFontHighlightSmall", 0.8, 0.8, 0.8)
+    status:SetPoint("TOPLEFT")
+    statusRow.OnWidth = function(width)
+        status:SetWidth(width)
+        status:SetText(TesterStatus())
+        statusRow:SetHeight(status:GetStringHeight() + 8)
+    end
+
+    -- The buttons, in a line that wraps when the box is narrow.
+    local buttonRow = AddRow(TESTER_BUTTON_HEIGHT)
+    local buttons = {}
+    for _, action in ipairs(TESTER_ACTIONS) do
+        -- Dev-only buttons are left out of tester builds (see TESTER_ACTIONS).
+        if not action.devOnly or ns.CHANNEL == "dev" then
+            local button = CreateFrame("Button", nil, buttonRow, "UIPanelButtonTemplate")
+            button:SetText(action.label)
+            button:SetSize(button:GetFontString():GetStringWidth() + 24, TESTER_BUTTON_HEIGHT)
+            button:SetScript("OnClick", function()
+                HideTooltip()
+                action.run()
+            end)
+            button:SetScript("OnEnter", function(self) ShowTooltip(self, section, action.label, action.tooltip) end)
+            button:SetScript("OnLeave", HideTooltip)
+            buttons[#buttons + 1] = button
+        end
+    end
+    buttonRow.OnWidth = function(width)
+        local x, y = 0, 0
+        for _, button in ipairs(buttons) do
+            local w = button:GetWidth()
+            if x > 0 and x + w > width then
+                x, y = 0, y + TESTER_BUTTON_HEIGHT + TESTER_BUTTON_GAP
+            end
+            button:ClearAllPoints()
+            button:SetPoint("TOPLEFT", buttonRow, "TOPLEFT", x, -y)
+            x = x + w + TESTER_BUTTON_GAP
+        end
+        buttonRow:SetHeight(y + TESTER_BUTTON_HEIGHT + 6)
+    end
+
+    -- Features not ready for everyone (ns.EXPERIMENTS, Core.lua).
+    local experimentsHeader = AddRow(22)
+    local experimentsTitle = Text(experimentsHeader, "GameFontNormal")
+    experimentsTitle:SetPoint("BOTTOMLEFT", 0, 4)
+    experimentsTitle:SetText("Experimental Features")
+    if #ns.EXPERIMENTS == 0 then
+        local noneRow = AddRow(16)
+        local none = Text(noneRow, "GameFontHighlightSmall", 0.7, 0.7, 0.7)
+        none:SetPoint("TOPLEFT")
+        none:SetText("None right now. New ones show up here after an update.")
+        noneRow.OnWidth = function(width)
+            none:SetWidth(width)
+            noneRow:SetHeight(none:GetStringHeight() + 4)
+        end
+    else
+        for _, info in ipairs(ns.EXPERIMENTS) do
+            AddCheckbox(info.label, nil,
+                function() return ns.db.experiments[info.key] == true end,
+                function(on) ns.db.experiments[info.key] = on or nil end,
+                nil, info.tooltip)
+        end
+    end
+end
+
+---------------------------------------------------------------------------
 -- The page
 ---------------------------------------------------------------------------
 
@@ -1658,6 +1796,10 @@ function ns.CreateOptions()
         for _, shine in ipairs(glowShine) do shine:SetShown(gold) end
     end
     AddStylePicker()
+
+    -- Tester and dev builds only: build and updater status, diagnostics, a problem report and
+    -- experimental features.
+    if ns.IsTesterBuild() then AddTestersBox() end
 
     -- Styled on first open, when the Options window (and its category list) exists.
     page:SetScript("OnShow", function()
@@ -2153,12 +2295,21 @@ end
 local RESULTS_WIDTH, RESULTS_HEIGHT, RESULTS_PAD = 480, 280, 10
 local resultsWindow
 
-local function ShowResults()
+-- The window is shared: it shows any read-only, copyable text with a title (the Testers box's
+-- Report a Problem uses it too). clear: optional { tooltip = "...", run = function } for a Clear
+-- button; run throws away what the text came from, then the text area is emptied.
+-- instructions: optional text shown under the title, above the copyable text (the window grows
+-- to fit it).
+local INSTRUCTIONS_GAP = 8
+local function ShowCopyWindow(titleText, text, clear, instructions)
     if not resultsWindow then
         local window = CreateFrame("Frame", "NameplatesOnHoverResults", UIParent)
         window:SetSize(RESULTS_WIDTH, RESULTS_HEIGHT)
         window:SetPoint("CENTER")
-        window:SetFrameStrata("DIALOG")
+        -- Above the pop-out window (DIALOG) and the Options window, so it never ends up behind them
+        -- (the user's request, 2026-12-18). NOH's tooltips (TOOLTIP) still show above it.
+        window:SetFrameStrata("FULLSCREEN_DIALOG")
+        window:SetToplevel(true)
         window:SetMovable(true)
         window:EnableMouse(true)
         window:RegisterForDrag("LeftButton")
@@ -2170,13 +2321,48 @@ local function ShowResults()
 
         local title = window:CreateFontString(nil, "OVERLAY", "GameFontNormal")
         title:SetPoint("TOPLEFT", RESULTS_PAD, -RESULTS_PAD)
-        title:SetText("NOH Probe Results")
+        window.title = title
+        -- In the blue of the tooltips' body text and the page's notes (the user's request).
+        local help = Text(window, "GameFontHighlightSmall", BLUE[1], BLUE[2], BLUE[3])
+        help:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -INSTRUCTIONS_GAP)
+        help:SetWidth(RESULTS_WIDTH - 2 * RESULTS_PAD)
+        window.help = help
         local close = CreateFrame("Button", nil, window, "UIPanelCloseButton")
         close:SetPoint("TOPRIGHT", -2, -2)
+        -- Clear at the bottom right, with the text area ending above it. (A plain Close button there
+        -- was added and removed on 2026-12-18: the X is enough. It had only been missed because the
+        -- window sat behind the pop-out. Clear was briefly "Clear and Close".)
+        local clearButton = CreateFrame("Button", nil, window, "UIPanelButtonTemplate")
+        clearButton:SetText("Clear")
+        clearButton:SetSize(clearButton:GetFontString():GetStringWidth() + 24, 22)
+        clearButton:SetPoint("BOTTOMRIGHT", -RESULTS_PAD, RESULTS_PAD)
+        -- Empties the text area too, so it's plain that everything is gone (the user's request).
+        clearButton:SetScript("OnClick", function()
+            HideTooltip()
+            if window.clear then window.clear.run() end
+            window.text = ""
+            window.box:SetText("")
+        end)
+        clearButton:SetScript("OnEnter", function(self)
+            if window.clear then ShowTooltip(self, window, "Clear", window.clear.tooltip) end
+        end)
+        clearButton:SetScript("OnLeave", HideTooltip)
+        window:HookScript("OnHide", HideTooltip)
+        window.clearButton = clearButton
 
         local scroll = CreateFrame("ScrollFrame", nil, window, "UIPanelScrollFrameTemplate")
-        scroll:SetPoint("TOPLEFT", RESULTS_PAD, -(RESULTS_PAD + 22))
-        scroll:SetPoint("BOTTOMRIGHT", -(RESULTS_PAD + 22), RESULTS_PAD)
+        scroll:SetPoint("BOTTOMRIGHT", -(RESULTS_PAD + 22), RESULTS_PAD + 22 + 8)
+        window.scroll = scroll -- its top is set on each show, under the instructions if any
+        -- A black background behind the report text (the user's request), a little bigger than the
+        -- text area, on its own layer between the window's border and the text.
+        local textBackground = CreateFrame("Frame", nil, window)
+        textBackground:SetPoint("TOPLEFT", scroll, "TOPLEFT", -4, 4)
+        textBackground:SetPoint("BOTTOMRIGHT", scroll, "BOTTOMRIGHT", 4, -4)
+        textBackground:SetFrameLevel(window:GetFrameLevel() + 2)
+        local black = textBackground:CreateTexture(nil, "BACKGROUND")
+        black:SetAllPoints()
+        black:SetColorTexture(0, 0, 0, 1)
+        scroll:SetFrameLevel(window:GetFrameLevel() + 3)
         local box = CreateFrame("EditBox", nil, scroll)
         box:SetMultiLine(true)
         box:SetAutoFocus(false)
@@ -2193,9 +2379,18 @@ local function ShowResults()
         window.box = box
         resultsWindow = window
     end
-    local lines = ns.db and ns.db.probeResult
-    resultsWindow.text = type(lines) == "table" and table.concat(lines, "\n")
-        or "No probe results yet. Run /noh probe first."
+    resultsWindow.title:SetText(titleText)
+    local help, scroll = resultsWindow.help, resultsWindow.scroll
+    help:SetText(instructions or "")
+    help:SetShown(instructions ~= nil)
+    local helpHeight = instructions and (help:GetStringHeight() + INSTRUCTIONS_GAP) or 0
+    scroll:ClearAllPoints()
+    scroll:SetPoint("TOPLEFT", RESULTS_PAD, -(RESULTS_PAD + 22 + helpHeight))
+    scroll:SetPoint("BOTTOMRIGHT", -(RESULTS_PAD + 22), RESULTS_PAD + 22 + 8)
+    resultsWindow:SetHeight(RESULTS_HEIGHT + helpHeight)
+    resultsWindow.clear = clear
+    resultsWindow.clearButton:SetShown(clear ~= nil)
+    resultsWindow.text = text
     resultsWindow.box:SetText(resultsWindow.text)
     resultsWindow.box:SetCursorPosition(0)
     resultsWindow:Show()
@@ -2206,6 +2401,18 @@ local function ShowResults()
         resultsWindow.box:SetFocus()
         resultsWindow.box:HighlightText()
     end)
+end
+ns.ShowCopyWindow = ShowCopyWindow
+
+local NO_PROBE_RESULTS = "No probe results yet. Run /noh probe first."
+local function ShowResults()
+    local lines = ns.db and ns.db.probeResult
+    ShowCopyWindow("NOH Probe Results", type(lines) == "table" and table.concat(lines, "\n") or NO_PROBE_RESULTS, {
+        tooltip = "Forget these probe results.",
+        run = function()
+            ns.db.probeResult = nil
+        end,
+    })
 end
 ns.ShowResults = ShowResults -- /noh probe -r opens it when the probe finishes
 
@@ -2234,6 +2441,7 @@ SlashCmdList.NAMEPLATEONHOVER = function(msg)
         -- Say so if it fails, rather than failing silently.
         local ok, err = pcall(ns.DumpPlate)
         if not ok then
+            ns.KeepError("dumpplate failed: " .. tostring(err)) -- for Report a Problem
             print("|cff66ccffNameplates on Hover:|r |cffff6666dumpplate failed:|r " .. tostring(err))
         end
     elseif msg == "results" then
@@ -2242,6 +2450,7 @@ SlashCmdList.NAMEPLATEONHOVER = function(msg)
         local showResults = options == "-r" -- open the results window when it finishes
         local ok, err = pcall(ns.Probe, showResults)
         if not ok then
+            ns.KeepError("probe failed: " .. tostring(err)) -- for Report a Problem
             -- The error goes to disk after /reload, so it can be read without copying it out of chat.
             if ns.db then ns.db.probeResult = { date("%Y-%m-%d %H:%M:%S"), "probe failed: " .. tostring(err) } end
             print("|cff66ccffNameplates on Hover:|r |cffff6666probe failed.|r /noh results shows the error;"

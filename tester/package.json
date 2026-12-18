@@ -1,0 +1,23 @@
+{
+  "name": "noh-tester",
+  "private": true,
+  "description": "Builds Nameplates on Hover zips, and runs the auto-updating tester channel on Cloudflare.",
+  "type": "module",
+  "scripts": {
+    "check": "node scripts/build.mjs check",
+    "build:release": "node scripts/build.mjs release",
+    "build:tester": "node scripts/build.mjs tester",
+    "publish:tester": "node scripts/publish.mjs",
+    "deploy:worker": "node scripts/wrangler.mjs deploy",
+    "tester:add": "node scripts/testers.mjs add",
+    "tester:remove": "node scripts/testers.mjs remove",
+    "tester:list": "node scripts/testers.mjs list",
+    "tester:kit": "node scripts/testers.mjs kit",
+    "logs": "node scripts/wrangler.mjs tail noh-updates --format pretty"
+  },
+  "devDependencies": {
+    "fflate": "^0.8.2",
+    "luaparse": "^0.3.1",
+    "wrangler": "^4.176.0"
+  }
+}

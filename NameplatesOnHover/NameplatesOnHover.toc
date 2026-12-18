@@ -7,6 +7,8 @@
 ## IconTexture: Interface\Icons\INV_Misc_Spyglass_03
 ## Category: Interface
 
+Channel.lua
+UpdaterStatus.lua
 Core.lua
 Card.lua
 Options.lua

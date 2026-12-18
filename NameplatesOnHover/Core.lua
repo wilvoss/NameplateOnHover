@@ -169,11 +169,139 @@ ns.DEFAULTS = {
         angle = 225,
         hide = false,
     },
+    -- Testers box: which experimental features are switched on, by key (see ns.EXPERIMENTS).
+    experiments = {},
+    -- The last few Lua errors from NOH's own files (tester and dev builds only), newest last,
+    -- each { time = <unix time>, message = "<text>" }, for the Report a Problem text.
+    testerErrors = {},
 }
 
 -- From the .toc, so the version lives in one place.
 local getMetadata = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
 ns.VERSION = (getMetadata and getMetadata(ADDON_NAME, "Version")) or "?"
+
+---------------------------------------------------------------------------
+-- Tester builds (Channel.lua, UpdaterStatus.lua)
+---------------------------------------------------------------------------
+
+-- Tester and dev builds show the Testers box on the settings page; the CurseForge zip doesn't.
+ns.CHANNEL = ns.CHANNEL or "release"
+function ns.IsTesterBuild()
+    return ns.CHANNEL ~= "release"
+end
+
+-- Features not ready for everyone, switched on one by one in the Testers box. Each entry:
+-- { key = "...", label = "...", tooltip = "..." }. Code asks ns.Experiment(key), which is always
+-- false in the CurseForge zip. Remove an entry once its feature ships (or is dropped).
+ns.EXPERIMENTS = {}
+
+function ns.Experiment(key)
+    return ns.IsTesterBuild() and ns.db ~= nil and ns.db.experiments[key] == true
+end
+
+-- Lua errors from NOH's own files, kept for the Report a Problem text (tester and dev builds
+-- only). The game's error handler is wrapped, not replaced: every error still goes on to it.
+-- An add-on that sets its own handler later (an error catcher) takes over, and then nothing is
+-- kept here; that's fine, it has the errors.
+local MAX_TESTER_ERRORS = 5
+local pendingErrors = {} -- caught before the saved settings load
+local function KeepError(message)
+    local list = ns.db and ns.db.testerErrors or pendingErrors
+    list[#list + 1] = { time = time(), message = message }
+    while #list > MAX_TESTER_ERRORS do table.remove(list, 1) end
+end
+if ns.IsTesterBuild() and geterrorhandler and seterrorhandler then
+    local previous = geterrorhandler()
+    seterrorhandler(function(message, ...)
+        local text = tostring(message)
+        if text:find("NameplatesOnHover", 1, true) then pcall(KeepError, text) end
+        if previous then return previous(message, ...) end
+    end)
+end
+ns.KeepError = function(message) if ns.IsTesterBuild() then pcall(KeepError, message) end end
+local function MovePendingErrors()
+    for _, entry in ipairs(pendingErrors) do KeepError(entry.message) end
+    pendingErrors = {}
+end
+
+-- Saved settings worth putting in a report: everything but the big recordings.
+local REPORT_SKIP = { plateDump = true, probeResult = true, testerErrors = true, window = true }
+local function Describe(value, depth)
+    if type(value) ~= "table" then return tostring(value) end
+    if depth > 2 then return "{...}" end
+    local keys = {}
+    for k in pairs(value) do keys[#keys + 1] = k end
+    table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+    local parts = {}
+    for _, k in ipairs(keys) do
+        parts[#parts + 1] = tostring(k) .. "=" .. Describe(value[k], depth + 1)
+    end
+    return "{" .. table.concat(parts, ", ") .. "}"
+end
+
+-- The text testers copy into a message about a problem: what build, what client, which settings,
+-- and the last errors.
+function ns.ReportText()
+    local lines = {}
+    -- A line holding a value the game keeps secret can't be joined into the report, so it's
+    -- replaced (the plate recording made some before 2026-12-18).
+    local function Add(line)
+        if ns.IsSecret(line) then line = "  (a line with a value the game keeps secret)" end
+        lines[#lines + 1] = line
+    end
+    Add("Nameplates on Hover v" .. ns.VERSION .. " (" .. ns.CHANNEL
+        .. (ns.BUILD and (" build " .. ns.BUILD) or "") .. ")")
+    local updater = ns.UPDATER
+    if type(updater) == "table" then
+        Add(("Updater: %s, checked %s, installed build %s, latest %s"):format(
+            tostring(updater.result), updater.checked and date("%Y-%m-%d %H:%M", updater.checked) or "?",
+            tostring(updater.installed), tostring(updater.latest)))
+    else
+        Add("Updater: none has run")
+    end
+    local okBuild, gameVersion, gameBuild, _, interface = pcall(GetBuildInfo)
+    if okBuild then
+        Add(("Game: %s (%s), interface %s, %s"):format(tostring(gameVersion), tostring(gameBuild),
+            tostring(interface), tostring(GetLocale and GetLocale() or "?")))
+    end
+    local okFui, fuiVersion = false, nil
+    if getMetadata then okFui, fuiVersion = pcall(getMetadata, "ForeverUI", "Version") end
+    Add("ForeverUI: " .. ((okFui and type(fuiVersion) == "string") and ("v" .. fuiVersion) or "not found")
+        .. (ns.ForeverUIPlatesOn and (", nameplates " .. (select(2, pcall(ns.ForeverUIPlatesOn)) == true
+            and "on" or "off")) or ""))
+    Add("Time: " .. date("%Y-%m-%d %H:%M:%S"))
+    if ns.db then
+        local keys = {}
+        for k in pairs(ns.db) do if not REPORT_SKIP[k] then keys[#keys + 1] = k end end
+        table.sort(keys)
+        Add("")
+        Add("Settings:")
+        for _, k in ipairs(keys) do Add("  " .. k .. " = " .. Describe(ns.db[k], 1)) end
+        local errors = ns.db.testerErrors
+        Add("")
+        if type(errors) == "table" and #errors > 0 then
+            Add("Recent errors (newest last):")
+            for _, entry in ipairs(errors) do
+                Add("  [" .. date("%Y-%m-%d %H:%M", entry.time or 0) .. "] " .. tostring(entry.message))
+            end
+        else
+            Add("Recent errors: none")
+        end
+        -- A plate recording (/noh dumpplate, dropped at the next login) or probe results, when
+        -- there are any, so a tester asked to make one only has to send the report.
+        for _, recording in ipairs({ { "plateDump", "Plate recording" }, { "probeResult", "Probe results" } }) do
+            local recorded = ns.db[recording[1]]
+            if type(recorded) == "table" and #recorded > 0 then
+                Add("")
+                Add(recording[2] .. ":")
+                for _, line in ipairs(recorded) do
+                    if ns.IsSecret(line) then Add(line) else Add("  " .. tostring(line)) end
+                end
+            end
+        end
+    end
+    return table.concat(lines, "\n")
+end
 
 local UPDATE_INTERVAL = 0.05
 local PREFIX = "|cff66ccffNameplates on Hover:|r "
@@ -829,6 +957,7 @@ events:SetScript("OnEvent", function(_, event, arg1)
         local ok, err = pcall(function()
             db = LoadSettings()
             ns.db = db
+            MovePendingErrors()
             TidySparkleOrder()
             ns.CreateOptions()
             ns.CreateMinimapButton()
@@ -842,6 +971,7 @@ events:SetScript("OnEvent", function(_, event, arg1)
                 .. "). /noh for settings, /noh toggle to switch on or off.")
         else
             print(PREFIX .. "|cffff6666Failed to load v" .. ns.VERSION .. ":|r " .. tostring(err))
+            if ns.IsTesterBuild() then pcall(KeepError, "load failed: " .. tostring(err)) end
         end
     elseif event == "COLOR_OVERRIDE_UPDATED" or event == "COLOR_OVERRIDES_RESET" then
         if db and ns.RefreshOptions then pcall(ns.RefreshOptions) end
@@ -882,28 +1012,40 @@ end)
 -- to make the Blizzard-look hover plate match the real thing. Only reads; changes nothing.
 
 local MAX_DEPTH = 5
+local dumpFailures = 0 -- parts of the last recording that couldn't be read
+local DumpPart
 
 local function Safe(fn, ...)
     local ok, a, b, c, d, e = pcall(fn, ...)
     if ok then return a, b, c, d, e end
 end
 
+-- Any value as text for the recording. A secret value stays secret when turned into text, and a
+-- secret line can't be joined into the report (or read at all), so secrets are written as "secret".
+local function Str(value)
+    if ns.IsSecret(value) then return "secret" end
+    return tostring(value)
+end
+
 local function Num(value)
-    if type(value) ~= "number" or ns.IsSecret(value) then return tostring(value) end
+    if type(value) ~= "number" or ns.IsSecret(value) then return Str(value) end
     return ("%.2f"):format(value)
 end
 
 local function Name(object)
     if not object then return "nil" end
-    return Safe(object.GetDebugName, object) or Safe(object.GetName, object) or tostring(object)
+    return Str(Safe(object.GetDebugName, object) or Safe(object.GetName, object) or object)
 end
 
 local function Points(region)
     local out = {}
-    for i = 1, (Safe(region.GetNumPoints, region) or 0) do
+    -- The game keeps some plates' anchor count secret; a secret can't be a loop limit.
+    local count = Safe(region.GetNumPoints, region)
+    if type(count) ~= "number" or ns.IsSecret(count) then return "(anchors secret)" end
+    for i = 1, count do
         local point, relativeTo, relativePoint, x, y = Safe(region.GetPoint, region, i)
-        out[#out + 1] = ("%s>%s:%s(%s,%s)"):format(tostring(point), Name(relativeTo),
-            tostring(relativePoint), Num(x), Num(y))
+        out[#out + 1] = ("%s>%s:%s(%s,%s)"):format(Str(point), Name(relativeTo),
+            Str(relativePoint), Num(x), Num(y))
     end
     return table.concat(out, " ")
 end
@@ -923,25 +1065,35 @@ end
 local function DumpRegion(lines, indent, key, region)
     local kind = Safe(region.GetObjectType, region) or "?"
     local base = ("%s%s [%s] shown=%s size=%sx%s layer=%s at %s"):format(indent, key or "-", kind,
-        tostring(Safe(region.IsShown, region)), Num(Safe(region.GetWidth, region)),
-        Num(Safe(region.GetHeight, region)), tostring(Safe(region.GetDrawLayer, region)), Points(region))
+        Str(Safe(region.IsShown, region)), Num(Safe(region.GetWidth, region)),
+        Num(Safe(region.GetHeight, region)), Str(Safe(region.GetDrawLayer, region)), Points(region))
     if kind == "Texture" then
         local r, g, b, a = Safe(region.GetVertexColor, region)
         local l, t, rr, bb = Safe(region.GetTexCoord, region)
         base = base .. (" atlas=%s file=%s coords=%s,%s,%s,%s color=%s,%s,%s,%s blend=%s"):format(
-            tostring(Safe(region.GetAtlas, region)), tostring(Safe(region.GetTexture, region)),
+            Str(Safe(region.GetAtlas, region)), Str(Safe(region.GetTexture, region)),
             Num(l), Num(t), Num(rr), Num(bb), Num(r), Num(g), Num(b), Num(a),
-            tostring(Safe(region.GetBlendMode, region)))
+            Str(Safe(region.GetBlendMode, region)))
     elseif kind == "FontString" then
         local file, size, flags = Safe(region.GetFont, region)
         local r, g, b = Safe(region.GetTextColor, region)
         local text = Safe(region.GetText, region)
         base = base .. (" font=%s size=%s flags=%s color=%s,%s,%s fontObject=%s justify=%s text=%s"):format(
-            tostring(file), Num(size), tostring(flags), Num(r), Num(g), Num(b),
-            Name(Safe(region.GetFontObject, region)), tostring(Safe(region.GetJustifyH, region)),
-            ns.IsSecret(text) and "secret" or tostring(text))
+            Str(file), Num(size), Str(flags), Num(r), Num(g), Num(b),
+            Name(Safe(region.GetFontObject, region)), Str(Safe(region.GetJustifyH, region)),
+            ns.IsSecret(text) and "secret" or Str(text))
     end
     lines[#lines + 1] = base
+end
+
+-- One region or frame of the dump. A part that can't be read (a value the game keeps secret, say)
+-- gets a line saying why instead of stopping the whole recording.
+function DumpPart(lines, indent, dump, key, object, ...)
+    local ok, err = pcall(dump, lines, indent, key, object, ...)
+    if not ok then
+        lines[#lines + 1] = ("%s%s (couldn't be read: %s)"):format(indent, Str(key or "-"), Str(err))
+        dumpFailures = dumpFailures + 1
+    end
 end
 
 local function DumpFrame(lines, indent, key, frame, depth)
@@ -951,28 +1103,29 @@ local function DumpFrame(lines, indent, key, frame, depth)
     end
     local kind = Safe(frame.GetObjectType, frame) or "?"
     local line = ("%s%s [%s] %s shown=%s size=%sx%s scale=%s alpha=%s level=%s at %s"):format(indent,
-        key or "-", kind, Name(frame), tostring(Safe(frame.IsShown, frame)), Num(Safe(frame.GetWidth, frame)),
+        key or "-", kind, Name(frame), Str(Safe(frame.IsShown, frame)), Num(Safe(frame.GetWidth, frame)),
         Num(Safe(frame.GetHeight, frame)), Num(Safe(frame.GetScale, frame)), Num(Safe(frame.GetAlpha, frame)),
-        tostring(Safe(frame.GetFrameLevel, frame)), Points(frame))
+        Str(Safe(frame.GetFrameLevel, frame)), Points(frame))
     if kind == "StatusBar" then
         local texture = Safe(frame.GetStatusBarTexture, frame)
         local r, g, b = Safe(frame.GetStatusBarColor, frame)
         line = line .. (" barTexture=%s barAtlas=%s barColor=%s,%s,%s"):format(
-            tostring(texture and Safe(texture.GetTexture, texture)),
-            tostring(texture and Safe(texture.GetAtlas, texture)), Num(r), Num(g), Num(b))
+            Str(texture and Safe(texture.GetTexture, texture)),
+            Str(texture and Safe(texture.GetAtlas, texture)), Num(r), Num(g), Num(b))
     end
     lines[#lines + 1] = line
     if depth >= MAX_DEPTH then return end
 
-    local keys = KeysOf(frame)
+    local okKeys, keys = pcall(KeysOf, frame)
+    if not okKeys then keys = {} end
     local inner = indent .. "  "
     local okRegions, regions = pcall(function() return { frame:GetRegions() } end)
     for _, region in ipairs(okRegions and regions or {}) do
-        DumpRegion(lines, inner, keys[region], region)
+        DumpPart(lines, inner, DumpRegion, keys[region], region)
     end
     local okChildren, children = pcall(function() return { frame:GetChildren() } end)
     for _, child in ipairs(okChildren and children or {}) do
-        DumpFrame(lines, inner, keys[child], child, depth + 1)
+        DumpPart(lines, inner, DumpFrame, keys[child], child, depth + 1)
     end
 end
 
@@ -998,13 +1151,15 @@ function ns.DumpPlate()
     local okName, name = pcall(UnitName, unit)
     local lines = {
         date("%Y-%m-%d %H:%M:%S"),
-        ("unit: %s (%s)"):format(unit, okName and not ns.IsSecret(name) and tostring(name) or "?"),
+        ("unit: %s (%s)"):format(unit, okName and not ns.IsSecret(name) and Str(name) or "?"),
         "UIParent scale: " .. Num(UIParent:GetEffectiveScale()),
     }
-    DumpFrame(lines, "", "nameplate", plate, 0)
+    dumpFailures = 0
+    DumpPart(lines, "", DumpFrame, "nameplate", plate, 0)
     ns.db.plateDump = lines
-    print(prefix .. ("recorded the nameplate of %s (%d lines). /reload to save it to disk.")
-        :format(okName and not ns.IsSecret(name) and tostring(name) or unit, #lines))
+    print(prefix .. ("recorded the nameplate of %s (%d lines%s). Report a Problem (/noh, Testers) includes it.")
+        :format(okName and not ns.IsSecret(name) and Str(name) or unit, #lines,
+            dumpFailures > 0 and (", " .. dumpFailures .. " parts couldn't be read") or ""))
 end
 
 ---------------------------------------------------------------------------

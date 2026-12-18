@@ -46,7 +46,7 @@ ns.RELATIONSHIPS = {
 -- Modifier keys that can be required for hovering to show the plate.
 ns.MODIFIERS = {
     { key = "SHIFT", label = "Shift", isDown = IsShiftKeyDown },
-    { key = "CTRL",  label = "Ctl", isDown = IsControlKeyDown },
+    { key = "CTRL",  label = "Control", isDown = IsControlKeyDown },
     { key = "ALT",   label = "Alt", isDown = IsAltKeyDown },
 }
 

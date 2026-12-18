@@ -30,7 +30,7 @@ World of Warcraft\_forever_\Interface\AddOns\
 
 ## Usage
 
-- `/noh` opens the settings. You can also find them under **Options → AddOns → Nameplates on Hover (NOH)**.
+- `/noh` opens the settings. You can also find them under **Options → AddOns → Nameplates on Hover**.
 - **Pop Out** (top right of the settings) moves the settings into their own window that you can move and resize. **Dock** in that window puts them back. While popped out, `/noh` and the minimap button open the window, and the Options page has a button that opens it.
 - **On / off**: right-click the minimap button, `/noh toggle` (or `/noh on`, `/noh off`), or a key you set under **Options → Keybindings → AddOns**.
 - **Minimap button**: left-click opens the settings, right-click turns the add-on on or off, and dragging moves it round the map. It reads "NOH" in gold, grey while the add-on is off. The **Minimap Button** checkbox on the settings page (or `/noh minimap`) hides or shows it.
@@ -39,7 +39,7 @@ World of Warcraft\_forever_\Interface\AddOns\
 
 ## Settings
 
-- **Modifier Keys**: Shift, Control and Alt checkboxes, all off by default. The plate only shows while every ticked key is held.
+- **Require**: Shift, Control and Alt checkboxes, all off by default. The plate only shows while every ticked key is held.
 - **Reveal For**: the unit types that get the plate.
   - Friendly Players
   - Friendly Pets & Minions
@@ -50,7 +50,7 @@ World of Warcraft\_forever_\Interface\AddOns\
   - Enemy NPCs
 - **Groups: Friends / Guild Members / Party Members** (all on by default): people in a ticked group get the plate even if their unit type is unticked above. Friends means your friends list and Battle.net friends. Party Members means the people in your party; in a raid, the others in your own group of five (never the whole raid).
   - **Always On**, a checkbox at the right of the title, applies to every ticked group. Off (the default): hovering a member shows every nearby member's nameplate. On: nearby members always have theirs. Either way, NOH switches the game's Always Show Nameplates on while someone in a ticked group is online, outside dungeons and raids, and shows other units' names in place of their nameplates. NOH puts the setting back when it stops, and on logout.
-  - **Glow**: a ticked group has a little cluster of stars at the far right of its row. Click it to turn that group's glow on or off (all on by default). While on, the stars and the group's checkbox are in its colour (Friends magenta, Guild Members green, Party Members blue), and the plate of any member NOH shows you glows in that colour: the plate at your cursor, your target's nameplate, and their nameplates when Groups reveals them. Someone in several groups gets all their colours in the one glow, shared out equally.
+  - **Glow**: a ticked group has a little cluster of stars at the far right of its row. Click it to turn that group's glow on or off (all on by default). While on, the stars are in its colour (Friends magenta, Guild Members green, Party Members blue), and the plate of any member NOH shows you glows in that colour: the plate at your cursor, your target's nameplate, and their nameplates when Groups reveals them. Someone in several groups gets all their colours in the one glow, shared out equally.
 - **Ignored: Raids / Dungeons / Towns** (all off by default): no plate in a ticked place, not even for someone in a ticked group. Towns means anywhere the game counts as resting (cities and inns).
 - **Group Nameplates Glow**: how the group glow looks. Each style's preview has its own **Speed** slider, 1 (slow) to 5 (fast), 3 by default, and **Intensity** slider, 1 (faint) to 5 (full brightness), 5 by default. **Style** shows each look (Stars, Dots, Ping, Collapse or Fire, Dots by default; Ping sends outlines of the plate rippling outwards like sonar, Collapse sends them closing in on the plate, Fire spins six fireballs in the groups' colours round the plate like a fire enchant on a blade, and Flames hangs a small upside-down fire under the plate) running round a sample nameplate; click one to choose it. The chosen one has a gold border.
 

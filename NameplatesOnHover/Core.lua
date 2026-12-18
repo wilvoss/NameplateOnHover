@@ -22,19 +22,14 @@ ns.CATEGORIES = {
 -- "party" is Party Members: your own group of five, in a party or in a raid (never the whole
 -- raid). Until 2026-12-18 it was Group Members (your party or your whole raid), with a separate
 -- Raid Subgroup ("raid") tied to it; the two were merged.
--- sparkle: the colour of the stars circling a member's plate (see ns.SparkleColors), and
--- sparkleTitle and sparkleTooltip for its switch on the settings page.
+-- sparkle: the colour of the stars circling a member's plate (see ns.SparkleColors).
 ns.RELATIONSHIPS = {
-    { key = "friends", label = "Friends", short = "Friend", tooltip = "Your friends list and Battle.net friends.",
-      sparkle = { 1, 0.35, 1 }, sparkleTitle = "Friends Glow",
-      sparkleTooltip = "The nameplates NOH shows for your friends glow magenta." },
+    { key = "friends", label = "Friends", short = "Friend",
+      sparkle = { 1, 0.35, 1 } },
     { key = "guild",   label = "Guild Members", short = "Guild",
-      sparkle = { 0.3, 1, 0.4 }, sparkleTitle = "Guild Glow",
-      sparkleTooltip = "The nameplates NOH shows for your guild members glow green." },
+      sparkle = { 0.3, 1, 0.4 } },
     { key = "party",   label = "Party Members", short = "Party",
-      tooltip = "The people in your party. In a raid, the others in your own group of five.",
-      sparkle = { 0.15, 0.7, 1 }, sparkleTitle = "Party Glow",
-      sparkleTooltip = "The nameplates NOH shows for your party members glow blue." },
+      sparkle = { 0.15, 0.7, 1 } },
 }
 
 -- Modifier keys that can be required for hovering to show the plate.

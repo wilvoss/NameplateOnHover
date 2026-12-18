@@ -1,5 +1,5 @@
 ## Interface: 16001
-## Title: Nameplates on Hover (NOH)
+## Title: Nameplates on Hover
 ## Notes: Hover over a unit to see a small nameplate for it next to your cursor.
 ## Author: Wil Voss
 ## Version: 1.0.0

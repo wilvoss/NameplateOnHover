@@ -190,7 +190,7 @@ local function UpdateScrollRules()
 end
 
 -- Names shown in the game's Key Bindings screen (Bindings.xml).
-BINDING_HEADER_NAMEPLATEONHOVER = "Nameplates on Hover (NOH)"
+BINDING_HEADER_NAMEPLATEONHOVER = "Nameplates on Hover"
 BINDING_NAME_NAMEPLATEONHOVER_TOGGLE = "Turn on / off"
 
 local function RefreshPage()
@@ -467,20 +467,21 @@ local TOOLTIP_PAD = 10              -- inside the border, as in the game's toolt
 local TOOLTIP_GAP = 4               -- between the tooltip and the section
 local BLUE = { 0, 0x77 / 255, 1 }   -- #0077FF
 local BLUE_CODE = "|cff0077ff"
-local MODIFIER_TITLE = "Modifier Keys"
-local MODIFIER_HELP = "Hold the selected keys to see nameplates on hover. With none selected, "
+-- The old Modifier Keys tooltip (removed 2026-12-18): what every NOH tooltip's width is measured by.
+local MEASURE_TITLE = "Modifier Keys"
+local MEASURE_TEXT = "Hold the selected keys to see nameplates on hover. With none selected, "
     .. "hovering is enough."
 local ownTooltip
 local standardWidth
 
--- The width the game's own tooltip gives the Modifier Keys text, plus 4 px, then 20% wider.
+-- The width the game's own tooltip gives that text, plus 4 px, then 20% wider.
 -- Measured once, with a hidden game tooltip.
 local function StandardWidth()
     if standardWidth then return standardWidth end
     local measure = CreateFrame("GameTooltip", nil, UIParent, "GameTooltipTemplate")
     measure:SetOwner(UIParent, "ANCHOR_NONE")
-    measure:SetText(MODIFIER_TITLE)
-    measure:AddLine(MODIFIER_HELP, 1, 1, 1, true)
+    measure:SetText(MEASURE_TITLE)
+    measure:AddLine(MEASURE_TEXT, 1, 1, 1, true)
     measure:Show()
     local width = measure:GetWidth()
     measure:Hide()
@@ -745,16 +746,15 @@ local function InlineToggle(parent, label, get, set, radio, font)
     return toggle
 end
 
--- "Modifier Keys:" (gold, like a section title) followed by Shift, Control and Alt on one
+-- "Require:" (was "Modifier Keys:"; gold, like a section title) followed by Shift, Control and Alt on one
 -- line. All ticked keys must be held together. Returns the row and how wide the keys are.
 local function AddModifierToggles()
     local db = ns.db
     local row = AddRow(28)
-    local section = currentBox.frame -- its tooltip shows to the left of this
     local text = Text(row, "GameFontNormal")
     text:SetPoint("LEFT", row, "TOPLEFT", 0, -14) -- centred in the first line, if the row grows
     text:SetWordWrap(false)
-    text:SetText("Modifier Keys:")
+    text:SetText("Require:")
     local SetTextEnabled = Greyable(text)
 
     -- The keys follow the label on the same line.
@@ -772,31 +772,6 @@ local function AddModifierToggles()
         toggles[#toggles + 1] = toggle
     end
 
-    -- Explains the keys. Shows on hovering any part of the control (the label, any key or the
-    -- space between), even while it's greyed out. The hover area sits under the keys, so they
-    -- still take their own clicks.
-    local group = CreateFrame("Frame", nil, row)
-    group:SetFrameLevel(row:GetFrameLevel())
-    group:SetPoint("TOPLEFT", row, "TOPLEFT", 0, 0)
-    group:SetPoint("BOTTOMRIGHT", previous, "BOTTOMRIGHT", 0, -1) -- the keys are 2 px shorter
-    local function ShowHelp()
-        ShowTooltip(group, section, MODIFIER_TITLE, MODIFIER_HELP)
-    end
-    local function HideHelp()
-        if group:IsMouseOver() then return end
-        HideTooltip()
-    end
-    group:EnableMouse(true)
-    group:SetScript("OnEnter", ShowHelp)
-    group:SetScript("OnLeave", HideHelp)
-    for _, toggle in ipairs(toggles) do
-        toggle.box:SetMotionScriptsWhileDisabled(true)
-        for _, part in ipairs({ toggle, toggle.box }) do
-            part:HookScript("OnEnter", ShowHelp)
-            part:HookScript("OnLeave", HideHelp)
-        end
-    end
-
     refreshers[#refreshers + 1] = function()
         SetTextEnabled(PageEnabled())
         for _, toggle in ipairs(toggles) do toggle.SetToggleEnabled(PageEnabled()) end
@@ -810,7 +785,6 @@ end
 -- group's sparkle colour while on. While off they look pressed into the page: very dark, shading
 -- lighter towards the bottom of each star (lit from below, inside the star only), so they can't be
 -- mistaken for a pale colour like the party blue.
--- While on, the group's checkbox glows in that colour too.
 local STAR_ATLAS = "PetJournal-FavoritesIcon"
 local STAR_OFF = { top = 0.03, bottom = 0.22 }       -- grey levels, shaded top to bottom
 local STAR_DISABLED = { top = 0.02, bottom = 0.1 }   -- the whole page greyed out
@@ -821,14 +795,6 @@ local STARS = {
     { 11, 13, 11 },
     { 9, 15, 0 },
 }
--- The checkbox's glow while on: light round the outside of the box only, never inside it. Strips
--- along each side fade from BOX_GLOW_ALPHA at the box's edge to nothing BOX_GLOW_RADIUS px out, and
--- a quarter of a soft round glow fills each corner. The checkbox art has empty space round the box
--- it draws; BOX_ART_INSET is how far in from the art's edge the drawn box starts.
-local BOX_GLOW_RADIUS = 5
-local BOX_GLOW_ALPHA = 0.8
-local BOX_ART_INSET = 5
-local GLOW_TEXTURE = "Interface\\GLUES\\Models\\UI_Draenei\\GenericGlow64"
 
 local function Star(parent, size, x, y, layer)
     local star = parent:CreateTexture(nil, layer or "ARTWORK")
@@ -842,62 +808,9 @@ local function Star(parent, size, x, y, layer)
     return star
 end
 
--- The glow round the checkbox's box, in color: hidden textures, shown while the sparkle is on.
-local function BoxGlow(box, color)
-    local normal = box:GetNormalTexture() or box
-    local r, g, b, a = color[1], color[2], color[3], BOX_GLOW_ALPHA
-    local lit, dark = CreateColor(r, g, b, a), CreateColor(r, g, b, 0)
-
-    -- The drawn box: what the glow goes round.
-    local inner = box:CreateTexture(nil, "BACKGROUND")
-    inner:SetPoint("TOPLEFT", normal, "TOPLEFT", BOX_ART_INSET, -BOX_ART_INSET)
-    inner:SetPoint("BOTTOMRIGHT", normal, "BOTTOMRIGHT", -BOX_ART_INSET, BOX_ART_INSET)
-    inner:SetColorTexture(0, 0, 0, 0)
-
-    local glow = {}
-    local function Piece()
-        local texture = box:CreateTexture(nil, "BACKGROUND")
-        texture:SetBlendMode("ADD") -- brightens what it covers, so it reads as light
-        texture:Hide()
-        glow[#glow + 1] = texture
-        return texture
-    end
-
-    -- The sides. For VERTICAL the first colour is the bottom; for HORIZONTAL, the left.
-    local sides = {
-        { "BOTTOMLEFT", "TOPLEFT", "BOTTOMRIGHT", "TOPRIGHT", "VERTICAL", lit, dark },      -- top
-        { "TOPLEFT", "BOTTOMLEFT", "TOPRIGHT", "BOTTOMRIGHT", "VERTICAL", dark, lit },      -- bottom
-        { "TOPRIGHT", "TOPLEFT", "BOTTOMRIGHT", "BOTTOMLEFT", "HORIZONTAL", dark, lit },    -- left
-        { "TOPLEFT", "TOPRIGHT", "BOTTOMLEFT", "BOTTOMRIGHT", "HORIZONTAL", lit, dark },    -- right
-    }
-    for _, side in ipairs(sides) do
-        local strip = Piece()
-        strip:SetColorTexture(1, 1, 1, 1)
-        strip:SetPoint(side[1], inner, side[2])
-        strip:SetPoint(side[3], inner, side[4])
-        if side[5] == "VERTICAL" then strip:SetHeight(BOX_GLOW_RADIUS) else strip:SetWidth(BOX_GLOW_RADIUS) end
-        if not pcall(strip.SetGradient, strip, side[5], side[6], side[7]) then
-            strip:SetColorTexture(r, g, b, a / 3) -- no gradients on this client: a flat, fainter band
-        end
-    end
-
-    -- The corners: the quarter of the round glow whose bright point touches the box's corner.
-    local corners = {
-        { "BOTTOMRIGHT", "TOPLEFT", 0, 0.5, 0, 0.5 },
-        { "BOTTOMLEFT", "TOPRIGHT", 0.5, 1, 0, 0.5 },
-        { "TOPRIGHT", "BOTTOMLEFT", 0, 0.5, 0.5, 1 },
-        { "TOPLEFT", "BOTTOMRIGHT", 0.5, 1, 0.5, 1 },
-    }
-    for _, corner in ipairs(corners) do
-        local piece = Piece()
-        piece:SetTexture(GLOW_TEXTURE)
-        piece:SetTexCoord(corner[3], corner[4], corner[5], corner[6])
-        piece:SetSize(BOX_GLOW_RADIUS, BOX_GLOW_RADIUS)
-        piece:SetPoint(corner[1], inner, corner[2])
-        piece:SetVertexColor(r, g, b, a)
-    end
-    return glow
-end
+-- The one tooltip shared by every group's glow switch, always in the same place: left of the
+-- Groups box, level with its top.
+local GLOW_HELP = "Click to turn each group's nameplate glow on or off."
 
 local function AddSparkleToggle(row, info)
     local db = ns.db
@@ -908,7 +821,6 @@ local function AddSparkleToggle(row, info)
     button:SetMotionScriptsWhileDisabled(true)
     local stars = {}
     for _, s in ipairs(STARS) do stars[#stars + 1] = Star(button, s[1], s[2], s[3]) end
-    local glow = BoxGlow(row.box, info.sparkle)
 
     local function Paint()
         local ticked = db.relationships[info.key] and true or false
@@ -933,7 +845,6 @@ local function AddSparkleToggle(row, info)
                 end
             end
         end
-        for _, copy in ipairs(glow) do copy:SetShown(on) end
     end
     button:SetScript("OnClick", function()
         ns.SetSparkle(info.key, not db.sparkles[info.key])
@@ -942,7 +853,7 @@ local function AddSparkleToggle(row, info)
     end)
     button:SetScript("OnEnter", function(self)
         Paint()
-        ShowTooltip(self, section, info.sparkleTitle, info.sparkleTooltip)
+        ShowTooltip(section, section, "Glow", GLOW_HELP)
     end)
     button:SetScript("OnLeave", function()
         Paint()
@@ -1113,7 +1024,7 @@ local function AddStylePicker()
     local db = ns.db
     local plateWidth, plateHeight = 150, 28 -- the sample's size, until it has been drawn
     -- Space under the description to match the other boxes, where the checkbox art leaves about
-    -- 5 px empty above each box (BOX_ART_INSET): 3 px plus the usual 2 px gap between rows.
+    -- 5 px empty above each box: 3 px plus the usual 2 px gap between rows.
     AddRow(3)
     local row = AddRow(select(2, PreviewCardSize(plateWidth, plateHeight)) + CARD_SLIDERS_HEIGHT
         + CARD_EDGE_PAD)
@@ -1354,7 +1265,21 @@ function ns.CreateOptions()
     local popButton = CreateFrame("Button", nil, fixed, "UIPanelButtonTemplate")
     popButton:SetSize(90, 22)
     popButton:SetText("Pop Out")
-    popButton:SetScript("OnClick", function() ns.SetPopout(not db.popout) end)
+    popButton:SetScript("OnClick", function()
+        HideTooltip()
+        ns.SetPopout(not db.popout)
+    end)
+    -- What popping out is for: a window you can move and resize, to keep beside the game. The
+    -- tooltip sits just left of the button (it is its own section), not left of the page.
+    popButton:SetScript("OnEnter", function(self)
+        if db.popout then
+            ShowTooltip(self, self, "Dock", "Put the settings back on their page in the Options window.")
+        else
+            ShowTooltip(self, self, "Pop Out", "Open the settings in a window of their own. You can "
+                .. "move and resize it, so it's easier to see how changes impact what you see.")
+        end
+    end)
+    popButton:SetScript("OnLeave", HideTooltip)
     header.popButton = popButton
 
     -- The modifier keys, laid out like a box but without its background and border, in the
@@ -1371,7 +1296,7 @@ function ns.CreateOptions()
         function(on)
             db.minimap.hide = not on
             ns.RefreshMinimapButton()
-        end, false, "GameFontNormal") -- gold, like "Modifier Keys:"
+        end, false, "GameFontNormal") -- gold, like "Require:"
     modifierRow.OnWidth = function(width)
         minimapToggle:ClearAllPoints()
         if width - BOX_PAD >= keysWidth + 24 + minimapToggle:GetWidth() then
@@ -1452,20 +1377,32 @@ function ns.CreateOptions()
     StartBox()
     local glowHeader = AddHeader("Group Nameplates Glow", "Groups that are enabled can also be highlighted via the glow animations. Each group gets blended in a unique way to the each animation.",
         GlowEnabled)
-    -- The sparkle icon (the Groups rows' star cluster) in gold before the title, grey with the
-    -- rest of the page while NOH is off.
+    -- The sparkle icon (the Groups rows' star cluster) in gold before the title, grey while the
+    -- box is greyed out. The star art has empty space round each star, so the icon and title
+    -- sit GLOW_ICON_SHIFT px further left, to put the big star's visible edge in line with the
+    -- description (the user's request; a guess, not measured). A copy of each star added on top
+    -- (GLOW_ICON_BOOST) makes the gold brighter than a tint alone can.
+    local GLOW_ICON_SHIFT = 3
+    local GLOW_ICON_BOOST = 0.45
     local glowIcon = CreateFrame("Frame", nil, glowHeader)
     glowIcon:SetSize(24, 22)
     glowHeader.text:ClearAllPoints()
-    glowHeader.text:SetPoint("BOTTOMLEFT", 24 + 6, 4)
+    glowHeader.text:SetPoint("BOTTOMLEFT", 24 + 6 - GLOW_ICON_SHIFT, 4)
     glowIcon:SetPoint("RIGHT", glowHeader.text, "LEFT", -6, 1)
-    local glowStars = {}
-    for _, s in ipairs(STARS) do glowStars[#glowStars + 1] = Star(glowIcon, s[1], s[2], s[3]) end
+    local glowStars, glowShine = {}, {}
+    for _, s in ipairs(STARS) do
+        glowStars[#glowStars + 1] = Star(glowIcon, s[1], s[2], s[3])
+        local shine = Star(glowIcon, s[1], s[2], s[3], "OVERLAY")
+        shine:SetBlendMode("ADD")
+        shine:SetVertexColor(1, 0.82, 0, GLOW_ICON_BOOST)
+        glowShine[#glowShine + 1] = shine
+    end
     refreshers[#refreshers + 1] = function()
         local gold = GlowEnabled()
         for _, star in ipairs(glowStars) do
             if gold then star:SetVertexColor(1, 0.82, 0) else star:SetVertexColor(0.5, 0.5, 0.5) end
         end
+        for _, shine in ipairs(glowShine) do shine:SetShown(gold) end
     end
     AddStylePicker()
 
@@ -1514,13 +1451,21 @@ function ns.CreateOptions()
     dockedDescription:SetWidth(WIDTH)
     if descFile and descSize then dockedDescription:SetFont(descFile, descSize - 2, descFlags) end
     dockedDescription:SetText(DESCRIPTION)
+    -- Why the page is nearly empty, and how to bring the settings back here.
+    local dockedNote = Text(docked, "GameFontHighlight", 0.8, 0.8, 0.8)
+    dockedNote:SetPoint("TOPLEFT", dockedDescription, "BOTTOMLEFT", 0, -14)
+    dockedNote:SetWidth(WIDTH)
+    dockedNote:SetJustifyH("LEFT")
+    dockedNote:SetText("The settings are in their own window right now. You can move and resize it, "
+        .. "so it's easier to see how changes impact what you see. To bring the settings back to "
+        .. "this page, open the window and click Dock at its top right.")
     local openWindow = CreateFrame("Button", nil, docked, "UIPanelButtonTemplate")
-    openWindow:SetSize(180, 24)
-    openWindow:SetPoint("TOPLEFT", dockedDescription, "BOTTOMLEFT", 0, -14)
-    openWindow:SetText("Open Settings Popout Window")
+    openWindow:SetSize(100, 24)
+    openWindow:SetPoint("TOPLEFT", dockedNote, "BOTTOMLEFT", 0, -10)
+    openWindow:SetText("Open")
     openWindow:SetScript("OnClick", function() ns.ShowWindow() end)
 
-    local category = Settings.RegisterCanvasLayoutCategory(panel, "Nameplates on Hover (NOH)")
+    local category = Settings.RegisterCanvasLayoutCategory(panel, "Nameplates on Hover")
     Settings.RegisterAddOnCategory(category)
     ns.settingsCategory = category
     -- Popped out last time: the page starts in its window (hidden until opened).
@@ -1936,7 +1881,7 @@ function ns.CreateMinimapButton()
 
     button:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-        GameTooltip:AddLine("Nameplates on Hover (NOH)")
+        GameTooltip:AddLine("Nameplates on Hover")
         GameTooltip:AddLine(ns.db.enabled and "|cff66ff66On|r" or "|cffff6666Off|r")
         GameTooltip:AddLine("Left-click: open or close settings", 0.8, 0.8, 0.8)
         GameTooltip:AddLine("Right-click: turn on or off", 0.8, 0.8, 0.8)

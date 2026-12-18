@@ -3,7 +3,8 @@
 -- A hand-built settings page (a "canvas" in the game's Settings panel), so the on/off switch
 -- can sit on its own at the top with its state spelled out.
 
-local WIDTH = 560          -- widest the boxes' contents get
+local WIDTH = 560          -- widest the boxes' contents get in the Options window
+local POPOUT_WIDTH = 1200  -- and in the pop-out window, which they fill as it is resized
 local MIN_WIDTH = 260      -- narrowest
 local TWO_COLUMNS_MIN = 480 -- below this, columns stack into one
 -- Spacing is kept tight so the whole page fits the Options window without scrolling.
@@ -25,6 +26,22 @@ local fixed            -- the top of the page, which doesn't scroll
 local header           -- the title, description and version at the top of the page
 local boxes = {}       -- each box: a frame plus its rows, top to bottom
 local refreshers = {}
+local scrollRules      -- thin lines at the scrolling area's top and bottom, and the top one's shadow
+local SHADOW_ROWS = 6         -- px, the shadow under the top line
+local SHADOW_ALPHA = 0.45     -- its darkness right under the line
+local SHADOW_TAPER = 24       -- px over which its ends fade in, at the top
+local SHADOW_TAPER_STEP = 10  -- and that much more on each row down, so it narrows
+
+-- Shows the top line while there's more above to scroll back to, and the bottom one while there's
+-- more below.
+local function UpdateScrollRules()
+    if not scrollRules then return end
+    local offset = tonumber(scroll:GetVerticalScroll()) or 0
+    local range = tonumber(scroll:GetVerticalScrollRange()) or 0
+    scrollRules.top:SetShown(offset > 0.5)
+    scrollRules.shadow:SetShown(offset > 0.5)
+    scrollRules.bottom:SetShown(range - offset > 0.5)
+end
 
 -- Names shown in the game's Key Bindings screen (Bindings.xml).
 BINDING_HEADER_NAMEPLATEONHOVER = "Nameplates on Hover (NOH)"
@@ -35,11 +52,13 @@ local function RefreshPage()
     for _, refresh in ipairs(refreshers) do
         refresh()
     end
-    -- Fit the page to the space it has: as wide as WIDTH allows, and narrow enough that the
-    -- two-column parts drop to one column instead of being squeezed.
+    -- Fit the page to the space it has: as wide as WIDTH allows (POPOUT_WIDTH in the pop-out
+    -- window, so it fills the window as it is resized), and narrow enough that the two-column
+    -- parts drop to one column instead of being squeezed.
+    local widest = ns.db and ns.db.popout and POPOUT_WIDTH or WIDTH
     local available = scroll:GetWidth()
-    if not available or available <= 0 then available = PAGE_LEFT + WIDTH + BOX_PAD * 2 + 4 end
-    local width = math.max(MIN_WIDTH, math.min(WIDTH, available - PAGE_LEFT - 4 - BOX_PAD * 2))
+    if not available or available <= 0 then available = PAGE_LEFT + widest + BOX_PAD * 2 + 4 end
+    local width = math.max(MIN_WIDTH, math.min(widest, available - PAGE_LEFT - 4 - BOX_PAD * 2))
     local twoColumns = width >= TWO_COLUMNS_MIN
 
     -- Stacks rows down a frame from the given offsets at the given width; returns the height.
@@ -112,20 +131,21 @@ local function RefreshPage()
         if not box.pairedWith then
             local inFixed = box.container == fixed
             local y = (inFixed and yFixed or yScroll) + (box.tuck or 0)
+            local left, full = PAGE_LEFT, boxWidth
             local height
             if box.partner and twoColumns then
                 -- Side by side, both as tall as the taller.
-                local half = (boxWidth - BOX_GAP) / 2
-                height = math.max(PlaceBox(box, PAGE_LEFT, y, half),
-                    PlaceBox(box.partner, PAGE_LEFT + half + BOX_GAP, y, half))
+                local half = (full - BOX_GAP) / 2
+                height = math.max(PlaceBox(box, left, y, half),
+                    PlaceBox(box.partner, left + half + BOX_GAP, y, half))
                 box.frame:SetHeight(height)
                 box.partner.frame:SetHeight(height)
             elseif box.partner then
                 -- One under the other.
-                y = y - PlaceBox(box, PAGE_LEFT, y, boxWidth) - BOX_GAP
-                height = PlaceBox(box.partner, PAGE_LEFT, y, boxWidth)
+                y = y - PlaceBox(box, left, y, full) - BOX_GAP
+                height = PlaceBox(box.partner, left, y, full)
             else
-                height = PlaceBox(box, PAGE_LEFT, y, boxWidth)
+                height = PlaceBox(box, left, y, full)
             end
             y = y - height - BOX_GAP
             if inFixed then yFixed = y else yScroll = y end
@@ -139,6 +159,11 @@ local function RefreshPage()
         header.popButton:SetText(ns.db.popout and "Dock" or "Pop Out")
     end
     content:SetSize(PAGE_LEFT + boxWidth + 4, -yScroll + 4)
+    if scrollRules then
+        scrollRules.top:SetWidth(boxWidth)
+        scrollRules.bottom:SetWidth(boxWidth)
+    end
+    UpdateScrollRules()
 end
 ns.RefreshOptions = RefreshPage
 
@@ -775,66 +800,77 @@ local function AddSparkleToggle(row, info)
     Paint()
 end
 
--- The Glow box's speed: "Speed:" in gold, then a slider from 1 (slow) to 5 (fast) with "Slow" and
--- "Fast" under its ends and the chosen number after it. Moving it changes the speed at once.
-local function AddSpeedSlider()
-    local db = ns.db
-    local row = AddRow(46)
-    local label = Text(row, "GameFontNormal")
-    label:SetPoint("LEFT", row, "TOPLEFT", 0, -14)
-    label:SetWordWrap(false)
-    label:SetText("Speed:")
-    local SetLabelEnabled = Greyable(label)
+-- Each Glow preview card's own sliders, under its sample: its look's Speed and Intensity, from 1
+-- to 5, each a small gold label, a slider and the chosen number. Every look keeps its own (see
+-- ns.GetGlowSetting in Card.lua); moving one changes that look at once.
+local GLOW_SLIDERS = {
+    { label = "Speed", kind = "speed" },
+    { label = "Intensity", kind = "intensity" },
+}
+local CARD_SLIDER_ROW = 22   -- px, one slider's line
+local CARD_SLIDER_PAD = 4    -- px round the sliders inside the card (halved from 8, the user's request)
+local CARD_SLIDERS_HEIGHT = CARD_SLIDER_PAD * 2 + CARD_SLIDER_ROW * #GLOW_SLIDERS
+local CARD_INSET = 12         -- px in from the card's left and right edges for its name and sliders
+local CARD_LABEL_WIDTH = 52  -- px for the labels, so the sliders line up
 
-    local slider = CreateFrame("Slider", nil, row, "BackdropTemplate")
-    slider:SetOrientation("HORIZONTAL")
-    slider:SetHeight(17)
-    slider:SetPoint("LEFT", label, "RIGHT", 14, 0)
-    slider:SetMinMaxValues(1, 5)
-    slider:SetValueStep(1)
-    slider:SetObeyStepOnDrag(true)
-    slider:SetHitRectInsets(0, 0, -8, -8)
-    -- The game's classic slider look: a sunken track and a round thumb.
-    slider:SetBackdrop({
-        bgFile = "Interface\\Buttons\\UI-SliderBar-Background",
-        edgeFile = "Interface\\Buttons\\UI-SliderBar-Border",
-        tile = true, tileSize = 8, edgeSize = 8,
-        insets = { left = 3, right = 3, top = 6, bottom = 6 },
-    })
-    slider:SetThumbTexture("Interface\\Buttons\\UI-SliderBar-Button-Horizontal")
-    local thumb = slider:GetThumbTexture()
-    if thumb then thumb:SetSize(32, 32) end
+-- Adds the sliders to card, for the look styleKey, at its bottom. Returns a function to fit them
+-- to the card's width.
+local function AddCardSliders(card, styleKey)
+    local fits = {}
+    for i, info in ipairs(GLOW_SLIDERS) do
+        local y = -(CARD_SLIDER_PAD + (i - 1) * CARD_SLIDER_ROW + CARD_SLIDER_ROW / 2)
+        local label = Text(card, "GameFontNormalSmall")
+        label:SetWordWrap(false)
+        label:SetText(info.label)
+        label:SetPoint("LEFT", card, "BOTTOMLEFT", CARD_INSET, CARD_SLIDERS_HEIGHT + y)
+        local SetLabelEnabled = Greyable(label)
 
-    local slow = Text(row, "GameFontHighlightSmall", 0.7, 0.7, 0.7)
-    slow:SetPoint("TOPLEFT", slider, "BOTTOMLEFT", 2, -1)
-    slow:SetText("Slow")
-    local fast = Text(row, "GameFontHighlightSmall", 0.7, 0.7, 0.7)
-    fast:SetPoint("TOPRIGHT", slider, "BOTTOMRIGHT", -2, -1)
-    fast:SetJustifyH("RIGHT")
-    fast:SetText("Fast")
-    local number = Text(row, "GameFontHighlight")
-    number:SetPoint("LEFT", slider, "RIGHT", 10, 0)
-    number:SetWordWrap(false)
-    local SetSlowEnabled, SetFastEnabled = Greyable(slow), Greyable(fast)
+        local slider = CreateFrame("Slider", nil, card, "BackdropTemplate")
+        slider:SetOrientation("HORIZONTAL")
+        slider:SetHeight(15)
+        slider:SetPoint("LEFT", card, "BOTTOMLEFT", CARD_INSET + CARD_LABEL_WIDTH,
+            CARD_SLIDERS_HEIGHT + y)
+        slider:SetMinMaxValues(1, 5)
+        slider:SetValueStep(1)
+        slider:SetObeyStepOnDrag(true)
+        slider:SetHitRectInsets(0, 0, -5, -5)
+        -- The game's classic slider look: a sunken track and a round thumb.
+        slider:SetBackdrop({
+            bgFile = "Interface\\Buttons\\UI-SliderBar-Background",
+            edgeFile = "Interface\\Buttons\\UI-SliderBar-Border",
+            tile = true, tileSize = 8, edgeSize = 8,
+            insets = { left = 3, right = 3, top = 6, bottom = 6 },
+        })
+        slider:SetThumbTexture("Interface\\Buttons\\UI-SliderBar-Button-Horizontal")
+        local thumb = slider:GetThumbTexture()
+        if thumb then thumb:SetSize(28, 28) end
+        local number = Text(card, "GameFontHighlightSmall")
+        number:SetPoint("LEFT", slider, "RIGHT", 6, 0)
+        number:SetWordWrap(false)
 
-    slider:SetScript("OnValueChanged", function(_, value)
-        value = math.floor(value + 0.5)
-        number:SetText(value)
-        if db.sparkleSpeed ~= value then db.sparkleSpeed = value end
-    end)
-    row.OnWidth = function(width)
-        slider:SetWidth(math.max(80, width - label:GetStringWidth() - 14 - 30))
+        slider:SetScript("OnValueChanged", function(_, value)
+            value = math.floor(value + 0.5)
+            number:SetText(value)
+            if ns.GetGlowSetting(info.kind, styleKey) ~= value then
+                ns.SetGlowSetting(info.kind, styleKey, value)
+            end
+        end)
+        refreshers[#refreshers + 1] = function()
+            local enabled = PageEnabled()
+            local value = ns.GetGlowSetting(info.kind, styleKey)
+            slider:SetValue(value)
+            number:SetText(value)
+            if enabled then slider:Enable() else slider:Disable() end
+            if thumb then thumb:SetDesaturated(not enabled) end
+            SetLabelEnabled(enabled)
+            if enabled then number:SetTextColor(1, 1, 1) else number:SetTextColor(0.5, 0.5, 0.5) end
+        end
+        fits[#fits + 1] = function(width)
+            slider:SetWidth(math.max(30, width - CARD_INSET * 2 - CARD_LABEL_WIDTH - 16))
+        end
     end
-    refreshers[#refreshers + 1] = function()
-        local enabled = PageEnabled()
-        slider:SetValue(db.sparkleSpeed or 3)
-        number:SetText(db.sparkleSpeed or 3)
-        if enabled then slider:Enable() else slider:Disable() end
-        if thumb then thumb:SetDesaturated(not enabled) end
-        SetLabelEnabled(enabled)
-        SetSlowEnabled(enabled)
-        SetFastEnabled(enabled)
-        if enabled then number:SetTextColor(1, 1, 1) else number:SetTextColor(0.5, 0.5, 0.5) end
+    return function(width)
+        for _, Fit in ipairs(fits) do Fit(width) end
     end
 end
 
@@ -842,31 +878,36 @@ end
 -- with no group ticked with its sparkle on, the previews show no sparkle.
 local function PreviewColors() return ns.PreviewSparkleColors() end
 
--- The Glow box's looks, side by side: each just a small sample plate (a name over a bar) with that
+-- The Glow box's looks, side by side: each a sample plate for your own character, in the look the
+-- hover plate uses now (ForeverUI's or the game's, ns.NewPreviewPlate in Card.lua), with that
 -- look's sparkle running round it. Clicking a sample picks it; the chosen one has a gold border
 -- and a lighter background, and the others light up a little under the mouse.
-local PREVIEW_PLATE_WIDTH, PREVIEW_PLATE_HEIGHT = 96, 23 -- the sample plate: bar, name and the gap
+local PREVIEW_NARROWEST = 0.75 -- a card can shrink to this share of its full width, losing padding at
+                               -- its sides (the sample plate keeps its width)
 local PREVIEW_MARGIN = 6 -- px between a sample's glow at its widest and its card's edge
-local PREVIEW_GAP = 12
+local PREVIEW_GAP = 18 -- px between cards (was 12)
 
--- How big a card must be for every look's glow to stay inside it: all cards are the same size,
--- set by the look that reaches furthest.
-local function PreviewCardSize()
+-- How big a card is round a plateWidth x plateHeight sample: room at the sides for the look that
+-- reaches furthest, and half that above and below (the user's choice, to fit more on screen; a
+-- wide glow can run into the name or the sliders).
+local function PreviewCardSize(plateWidth, plateHeight)
     local reach = 0
     for _, style in ipairs(ns.SPARKLE_STYLES) do reach = math.max(reach, ns.SparkleReach(style.key)) end
     local edge = 2 * (reach + PREVIEW_MARGIN)
-    return PREVIEW_PLATE_WIDTH + edge, PREVIEW_PLATE_HEIGHT + edge
+    return plateWidth + edge, plateHeight + edge / 2
 end
-local CHOSEN_BORDER = { 1, 0.82, 0 } -- the game's gold
+local CHOSEN_BORDER = BLUE -- the tooltips' body text blue (was the game's gold)
 
 local function AddStylePicker()
     local db = ns.db
-    local minWidth, cardHeight = PreviewCardSize()
-    local row = AddRow(cardHeight)
+    local plateWidth, plateHeight = 150, 28 -- the sample's size, until it has been drawn
+    -- Space under the description to match the other boxes, where the checkbox art leaves about
+    -- 5 px empty above each box (BOX_ART_INSET): 3 px plus the usual 2 px gap between rows.
+    AddRow(3)
+    local row = AddRow(select(2, PreviewCardSize(plateWidth, plateHeight)) + CARD_SLIDERS_HEIGHT)
     local cards = {}
     for _, style in ipairs(ns.SPARKLE_STYLES) do
         local card = CreateFrame("Frame", nil, row)
-        card:SetHeight(cardHeight)
         local bg = card:CreateTexture(nil, "BACKGROUND")
         bg:SetAllPoints()
         -- A 1 px border, shown on the chosen look.
@@ -881,23 +922,24 @@ local function AddStylePicker()
             edges[#edges + 1] = edge
         end
 
-        -- The sample plate, in the middle of the card.
-        local bar = card:CreateTexture(nil, "ARTWORK")
-        bar:SetSize(PREVIEW_PLATE_WIDTH, 8)
-        bar:SetPoint("CENTER", card, "CENTER", 0, -7)
-        bar:SetColorTexture(0.12, 0.12, 0.14, 1)
-        local fill = card:CreateTexture(nil, "ARTWORK", nil, 1)
-        fill:SetPoint("TOPLEFT", bar, "TOPLEFT")
-        fill:SetPoint("BOTTOMLEFT", bar, "BOTTOMLEFT")
-        fill:SetWidth(PREVIEW_PLATE_WIDTH * 0.7)
-        fill:SetColorTexture(0.55, 0.55, 0.6, 1)
-        local name = card:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-        name:SetPoint("BOTTOM", bar, "TOP", 0, 3)
-        name:SetText("Player")
-        local bounds = CreateFrame("Frame", nil, card)
-        bounds:SetPoint("TOPLEFT", bar, "TOPLEFT", 0, 3 + 12)
-        bounds:SetPoint("BOTTOMRIGHT", bar, "BOTTOMRIGHT")
+        -- The sample plate, in the middle of the card's top part (its sliders below).
+        -- The look's name, top left.
+        local title = Text(card, "GameFontHighlight") -- white
+        local titleFont, titleSize, titleFlags = title:GetFont()
+        if titleFont and titleSize then title:SetFont(titleFont, titleSize + 1, titleFlags) end
+        title:SetPoint("TOPLEFT", CARD_INSET, -6)
+        title:SetPoint("RIGHT", card, "RIGHT", -CARD_INSET, 0)
+        title:SetJustifyH("LEFT")
+        title:SetWordWrap(false)
+        title:SetText(style.label)
+        local SetTitleEnabled = Greyable(title)
+        local stage = CreateFrame("Frame", nil, card)
+        stage:SetPoint("TOPLEFT")
+        stage:SetPoint("BOTTOMRIGHT", card, "BOTTOMRIGHT", 0, CARD_SLIDERS_HEIGHT)
+        local sample = ns.NewPreviewPlate(stage)
+        card.FitSliders = AddCardSliders(card, style.key)
         local sparkle = ns.NewSparkle(card, style.key)
+        sparkle:SetFrameLevel(card:GetFrameLevel() + 10) -- over the sample plate (Flames draw on top)
 
         local function Paint()
             local chosen = db.sparkleStyle == style.key
@@ -918,15 +960,22 @@ local function AddStylePicker()
         cards[#cards + 1] = card
         refreshers[#refreshers + 1] = function()
             Paint()
-            local colors = PreviewColors()
-            if colors then sparkle:Cover(bounds, colors) end
-            sparkle:SetShown(colors ~= nil)
-            sparkle:SetAlpha(PageEnabled() and 1 or 0.35)
+            SetTitleEnabled(PageEnabled())
+            -- Guarded: a failure here would stop the rest of the page laying itself out.
+            local ok, region, bar, width, height = pcall(sample.Refresh, sample)
+            if ok and width and height and width > 0 and height > 0 then plateWidth, plateHeight = width, height end
+            local colors = ok and region and PreviewColors()
+            if colors then sparkle:Cover(region, colors, nil, bar) end
+            sparkle:SetShown(colors and true or false)
+            sparkle.alphaScale = PageEnabled() and 1 or 0.35 -- times the Intensity slider's
         end
     end
     -- As many cards to a line as fit without a glow running past its card's sides; the rest wrap
     -- onto more lines.
     row.OnWidth = function(width)
+        local fullWidth, cardHeight = PreviewCardSize(plateWidth, plateHeight)
+        cardHeight = cardHeight + CARD_SLIDERS_HEIGHT
+        local minWidth = fullWidth * PREVIEW_NARROWEST
         local columns = math.floor((width + PREVIEW_GAP) / (minWidth + PREVIEW_GAP))
         columns = math.max(1, math.min(#cards, columns))
         local lines = math.ceil(#cards / columns)
@@ -937,7 +986,8 @@ local function AddStylePicker()
             card:ClearAllPoints()
             card:SetPoint("TOPLEFT", row, "TOPLEFT", column * (cardWidth + PREVIEW_GAP),
                 -line * (cardHeight + PREVIEW_GAP))
-            card:SetWidth(cardWidth)
+            card:SetSize(cardWidth, cardHeight)
+            card.FitSliders(cardWidth)
         end
         row:SetHeight(lines * cardHeight + (lines - 1) * PREVIEW_GAP)
     end
@@ -974,6 +1024,53 @@ function ns.CreateOptions()
     content = CreateFrame("Frame", nil, scroll)
     content:SetSize(WIDTH + 24, 400)
     scroll:SetScrollChild(content)
+    -- A thin line along the top and bottom edges of the scrolling area, each shown while the
+    -- content runs past that edge; just outside the edge (the content is cut off there, so none
+    -- of it can show beyond the line), as wide as the boxes.
+    local rules = CreateFrame("Frame", nil, page)
+    rules:SetAllPoints(scroll)
+    rules:SetFrameLevel(scroll:GetFrameLevel() + 10)
+    scrollRules = {}
+    for _, edge in ipairs({ "TOP", "BOTTOM" }) do
+        local rule = rules:CreateTexture(nil, "OVERLAY")
+        rule:SetColorTexture(0.22, 0.22, 0.24, 1) -- solid, a little lighter than the dark page
+        rule:SetHeight(1)
+        if edge == "TOP" then
+            rule:SetPoint("BOTTOMLEFT", scroll, "TOPLEFT", PAGE_LEFT, 0)
+        else
+            rule:SetPoint("TOPLEFT", scroll, "BOTTOMLEFT", PAGE_LEFT, 0)
+        end
+        rule:SetWidth(WIDTH + BOX_PAD * 2)
+        rule:Hide()
+        scrollRules[edge:lower()] = rule
+    end
+    -- A soft shadow under the top line, over the content: rows a pixel high, fading as they go
+    -- down and tapering in from both ends, so it is darkest under the middle of the line.
+    local shadow = CreateFrame("Frame", nil, rules)
+    shadow:SetAllPoints()
+    shadow:Hide()
+    local top = scrollRules.top
+    for k = 0, SHADOW_ROWS - 1 do
+        local alpha = SHADOW_ALPHA * (1 - k / SHADOW_ROWS) ^ 1.5
+        local fade = SHADOW_TAPER + k * SHADOW_TAPER_STEP -- px over which each end fades in
+        local left = shadow:CreateTexture(nil, "ARTWORK")
+        left:SetTexture("Interface\\Buttons\\WHITE8X8")
+        left:SetGradient("HORIZONTAL", CreateColor(0, 0, 0, 0), CreateColor(0, 0, 0, alpha))
+        left:SetPoint("TOPLEFT", top, "BOTTOMLEFT", 0, -k)
+        left:SetSize(fade, 1)
+        local right = shadow:CreateTexture(nil, "ARTWORK")
+        right:SetTexture("Interface\\Buttons\\WHITE8X8")
+        right:SetGradient("HORIZONTAL", CreateColor(0, 0, 0, alpha), CreateColor(0, 0, 0, 0))
+        right:SetPoint("TOPRIGHT", top, "BOTTOMRIGHT", 0, -k)
+        right:SetSize(fade, 1)
+        local middle = shadow:CreateTexture(nil, "ARTWORK")
+        middle:SetColorTexture(0, 0, 0, alpha)
+        middle:SetPoint("TOPLEFT", left, "TOPRIGHT")
+        middle:SetPoint("BOTTOMRIGHT", right, "BOTTOMLEFT")
+    end
+    scrollRules.shadow = shadow
+    scroll:HookScript("OnVerticalScroll", UpdateScrollRules)
+    scroll:HookScript("OnScrollRangeChanged", UpdateScrollRules)
 
     -- The on/off switch is a checkbox with the title as its label, so it can't be missed:
     -- clicking either toggles it. It depends on nothing else: no other add-on, no game setting.
@@ -1233,12 +1330,14 @@ function ns.CreateOptions()
 
     -- The look of the group sparkles: how fast they go round, and which style.
     StartBox()
-    local glowHeader = AddHeader("Glow", "How the sparkles round a group member's nameplate look.")
-    -- The sparkle icon (the Groups rows' star cluster) in gold after the title, grey with the
+    local glowHeader = AddHeader("Glow", "How the sparkles appear on group member's nameplate.")
+    -- The sparkle icon (the Groups rows' star cluster) in gold before the title, grey with the
     -- rest of the page while NOH is off.
     local glowIcon = CreateFrame("Frame", nil, glowHeader)
     glowIcon:SetSize(24, 22)
-    glowIcon:SetPoint("LEFT", glowHeader.text, "RIGHT", 6, 1)
+    glowHeader.text:ClearAllPoints()
+    glowHeader.text:SetPoint("BOTTOMLEFT", 24 + 6, 4)
+    glowIcon:SetPoint("RIGHT", glowHeader.text, "LEFT", -6, 1)
     local glowStars = {}
     for _, s in ipairs(STARS) do glowStars[#glowStars + 1] = Star(glowIcon, s[1], s[2], s[3]) end
     refreshers[#refreshers + 1] = function()
@@ -1247,7 +1346,6 @@ function ns.CreateOptions()
             if gold then star:SetVertexColor(1, 0.82, 0) else star:SetVertexColor(0.5, 0.5, 0.5) end
         end
     end
-    AddSpeedSlider()
     AddStylePicker()
 
     -- Styled on first open, when the Options window (and its category list) exists.
@@ -1257,7 +1355,7 @@ function ns.CreateOptions()
         end
         RefreshPage()
     end)
-    -- Re-fit when the Options window changes size.
+    -- Re-fit when the Options window (or the pop-out) changes size.
     scroll:SetScript("OnSizeChanged", function() RefreshPage() end)
     -- ForeverUI's tooltip setting can change while this page is open (its own window sits
     -- beside the Options window), so check it a few times a second while the page shows, and
@@ -1295,7 +1393,7 @@ function ns.CreateOptions()
     local openWindow = CreateFrame("Button", nil, docked, "UIPanelButtonTemplate")
     openWindow:SetSize(180, 24)
     openWindow:SetPoint("TOPLEFT", dockedDescription, "BOTTOMLEFT", 0, -14)
-    openWindow:SetText("Open Settings Window")
+    openWindow:SetText("Open Settings Popout Window")
     openWindow:SetScript("OnClick", function() ns.ShowWindow() end)
 
     local category = Settings.RegisterCanvasLayoutCategory(panel, "Nameplates on Hover (NOH)")
@@ -1365,6 +1463,10 @@ end
 -- corner, closed with its X or Escape. Where it sits and its size are saved (db.window).
 local WINDOW_TITLE_HEIGHT = 24
 local WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT = 420, 360
+-- The widest it gets: where the page stops growing (POPOUT_WIDTH, plus its margins, the scroll bar
+-- and the window's edges), so widening it further would only add empty space.
+local WINDOW_MAX_WIDTH = POPOUT_WIDTH + PAGE_LEFT + BOX_PAD * 2 + 4 + 30 + 8
+local WINDOW_MAX_HEIGHT = 2000
 local WINDOW_DEFAULT_WIDTH, WINDOW_DEFAULT_HEIGHT = 660, 640
 
 -- Where the Options window's background sits inside its border, in case it can't be measured.
@@ -1441,14 +1543,15 @@ local function CreateWindow()
     window:SetMovable(true)
     window:SetResizable(true)
     if window.SetResizeBounds then
-        window:SetResizeBounds(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT)
+        window:SetResizeBounds(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT, WINDOW_MAX_WIDTH, WINDOW_MAX_HEIGHT)
     elseif window.SetMinResize then
         window:SetMinResize(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT)
+        if window.SetMaxResize then window:SetMaxResize(WINDOW_MAX_WIDTH, WINDOW_MAX_HEIGHT) end
     end
     local saved = ns.db.window
     if type(saved) == "table" and saved.point then
         window:SetPoint(saved.point, UIParent, saved.relativePoint or saved.point, saved.x or 0, saved.y or 0)
-        window:SetSize(math.max(WINDOW_MIN_WIDTH, saved.width or WINDOW_DEFAULT_WIDTH),
+        window:SetSize(math.min(WINDOW_MAX_WIDTH, math.max(WINDOW_MIN_WIDTH, saved.width or WINDOW_DEFAULT_WIDTH)),
             math.max(WINDOW_MIN_HEIGHT, saved.height or WINDOW_DEFAULT_HEIGHT))
     else
         window:SetPoint("CENTER")
@@ -1462,6 +1565,15 @@ local function CreateWindow()
     window:Hide()
     -- Escape closes it, like the game's own windows.
     if type(UISpecialFrames) == "table" then table.insert(UISpecialFrames, window:GetName()) end
+
+    -- The title, centred in the title bar like the game's own windows; on a frame of its own above
+    -- the border, so the border's title bar art can't cover it.
+    local titleFrame = CreateFrame("Frame", nil, window)
+    titleFrame:SetAllPoints()
+    titleFrame:SetFrameLevel(window:GetFrameLevel() + 5)
+    local title = titleFrame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    title:SetPoint("TOP", window, "TOP", 0, styled and -5 or -9)
+    title:SetText("NOH Settings")
 
     -- The top strip moves it.
     local strip = CreateFrame("Frame", nil, window)

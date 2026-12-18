@@ -82,7 +82,7 @@ end
 -- The glow round a plate, in one of several looks. Used on the cursor plate here, on the game's
 -- plates (Core.lua) and in the previews on the settings page. ns.SparkleColors picks the colours,
 -- one for each group the unit is in with its sparkle on, and every look shares them out equally.
--- The look (db.sparkleStyle) and speed (db.sparkleSpeed) are chosen in the settings page's Glow box.
+-- The look (db.sparkleStyle), speed (db.sparkleSpeed) and intensity (db.sparkleIntensity) are chosen in the settings page's Glow box.
 --   * Sparks (Stars, Dots): one ring circling the edge, all one way, each spark twinkling on its
 --     own beat, like the sparkle on a pet's autocast button; the sparks take the colours in turn.
 --   * Ping: like sonar, outlines of the plate that start as a solid line at its edge and grow
@@ -98,15 +98,46 @@ local PING_SPEED = 0.6     -- a wave takes this share of the sparks' lap time
 local PING_FADE_IN = 0.12  -- share of a wave's life spent fading in (while it already grows)
 local PING_CYCLE = 1.8     -- a wave's cycle is this many times its life; the rest is a pause before it starts again
 
--- The looks to choose from. Sparks: texture, and sizes repeating round the ring.
+-- Fire: fireballs spinning round the plate in 3D, like a weapon's fire enchant round
+-- its blade: it runs along the plate and back while circling it over the top, to the front, under
+-- the bottom and round the back, bigger and brighter in front, smaller and dimmer behind, with a
+-- fading trail.
+local FIRE_TEXTURE = "Interface\\GLUES\\Models\\UI_Draenei\\GenericGlow64" -- a soft round glow
+local FIRE_SIZE = 14         -- px, a fireball's glow from the side (bigger in front, smaller behind)
+local FIRE_CORE = 0.45       -- its hot centre's size, as a share of the glow
+local FIRE_DEPTH = 0.4       -- how much bigger in front, and smaller behind (0.4: 40%)
+local FIRE_TURNS = 3         -- turns round the plate for each run along it and back
+local FIRE_RUN = 1.5         -- a run along the plate and back takes this many of the sparks' lap times
+local FIRE_TRAIL_LENGTH = 0.06 -- the trail's length, as a share of a run
+local FIRE_TRAIL_SPACING = 2   -- px between trail copies, about (more copies on bigger plates)
+local FIRE_TRAIL_MIN, FIRE_TRAIL_MAX = 6, 40 -- trail copies at the least and most
+local FIRE_BALLS = 6           -- fireballs, however many colours
+local FIRE_PLANES = 3          -- slants they circle at (FIRE_TILTS for 3), two fireballs to each
+
+-- Flames: a small upside-down fire under the plate (see FlamesUpdate).
+local FLAME_HEIGHT = 62      -- px the flames hang below the plate in the middle, at most
+local FLAME_TAPER = 1      -- how quickly they shrink towards the ends (higher: sooner)
+local FLAME_SIZE = 14         -- px, an ember at the middle as it starts
+local FLAME_SPACING = 1.5    -- px of plate for each ember
+local FLAME_MIN, FLAME_MAX = 26, 120 -- embers at the least and most
+local FLAME_SPEED = 0.1      -- an ember lives this share of the sparks' lap time
+local FLAME_WAVER = 1.5      -- px it sways sideways as it drifts
+local FLAME_HOT = 0        -- how near white it starts
+local FLAME_ABOVE = true     -- true: an upright fire rising from the bar's top; false: hanging from its bottom
+
+-- The looks to choose from. Sparks: texture, and sizes repeating round the ring. isolate: keep the
+-- plate's cast bar and title clear of the glow (see ns.IsolatePush).
 ns.SPARKLE_STYLES = {
     { key = "stars", label = "Stars", texture = "Interface\\Cooldown\\star4",
-      sizes = { 10, 7, 10, 7, 7, 10, 7, 10, 10, 7 } },
+      sizes = { 10, 7, 10, 7, 7, 10, 7, 10, 10, 7 }, isolate = true },
     { key = "dots", label = "Dots", texture = "Interface\\CHARACTERFRAME\\TempPortraitAlphaMask",
-      sizes = { 4, 3, 4, 3, 3, 4, 3, 4, 4, 3 } },
-    { key = "ping", label = "Ping", ping = true },
+      -- Marching ants: all one size, steady (no twinkle), and fewer, so further apart.
+      sizes = { 3 }, steady = true, count = 36, isolate = true },
+    { key = "ping", label = "Ping", ping = true, isolate = true },
     -- The ping run backwards: waves close in from outside and vanish at the plate's edge.
-    { key = "collapse", label = "Collapse", ping = true, reverse = true },
+    { key = "collapse", label = "Collapse", ping = true, reverse = true, isolate = true },
+    { key = "fire", label = "Fire", fire = true },
+    { key = "flames", label = "Flames", flames = true },
 }
 local STYLE_BY_KEY = {}
 for _, style in ipairs(ns.SPARKLE_STYLES) do STYLE_BY_KEY[style.key] = style end
@@ -116,9 +147,36 @@ ns.DEFAULT_SPARKLE_STYLE = "dots"
 local SPEED_PERIODS = { 16, 11, 8, 5.5, 3.5 }
 ns.DEFAULT_SPARKLE_SPEED = 3
 
-local function Period()
-    local speed = ns.db and tonumber(ns.db.sparkleSpeed) or ns.DEFAULT_SPARKLE_SPEED
-    return SPEED_PERIODS[math.min(5, math.max(1, math.floor(speed + 0.5)))]
+-- How see-through the glow is for each Intensity on the slider, 1 (faint) to 5 (full).
+local INTENSITY_ALPHAS = { 0.3, 0.5, 0.7, 0.85, 1 }
+ns.DEFAULT_SPARKLE_INTENSITY = 5
+
+-- Speed and Intensity are kept for each look (db.sparkleSpeeds[key], db.sparkleIntensities[key]),
+-- falling back to the one value all looks shared before (db.sparkleSpeed, db.sparkleIntensity),
+-- then the default. kind: "speed" or "intensity". Returns a whole number from 1 to 5.
+local GLOW_SETTINGS = {
+    speed = { "sparkleSpeeds", "sparkleSpeed", ns.DEFAULT_SPARKLE_SPEED },
+    intensity = { "sparkleIntensities", "sparkleIntensity", ns.DEFAULT_SPARKLE_INTENSITY },
+}
+function ns.GetGlowSetting(kind, styleKey)
+    local info, db = GLOW_SETTINGS[kind], ns.db
+    local value = db and type(db[info[1]]) == "table" and tonumber(db[info[1]][styleKey])
+    value = value or (db and tonumber(db[info[2]])) or info[3]
+    return math.min(5, math.max(1, math.floor(value + 0.5)))
+end
+function ns.SetGlowSetting(kind, styleKey, value)
+    local info, db = GLOW_SETTINGS[kind], ns.db
+    if not db or not styleKey then return end
+    if type(db[info[1]]) ~= "table" then db[info[1]] = {} end
+    db[info[1]][styleKey] = value
+end
+
+local function Intensity(styleKey)
+    return INTENSITY_ALPHAS[ns.GetGlowSetting("intensity", styleKey)]
+end
+
+local function Period(styleKey)
+    return SPEED_PERIODS[ns.GetGlowSetting("speed", styleKey)]
 end
 
 -- A point on the edge of a width x height box, t from 0 to 1 starting at the bottom left and
@@ -141,11 +199,187 @@ end
 
 local PaintWave -- below
 
+-- Where a fireball is at t (a share of its run, plus its own offset) on a width x height box:
+-- x along the plate, easing round at the ends; y round it; depth 1 in front, -1 behind.
+-- tilt: the slant of its circle round the plate, in radians (0: straight up and down). A slanted
+-- circle sways sideways too, so the run along the plate is kept that far in from the ends.
+local function FirePoint(width, height, t, offset, tilt)
+    local radius = height / 2
+    local sway = radius * math.abs(math.sin(tilt))
+    local run = (t + offset) % 1
+    local x = sway + (1 - math.cos(2 * math.pi * run)) / 2 * math.max(0, width - 2 * sway)
+    local angle = 2 * math.pi * (FIRE_TURNS * t + offset)
+    local round = math.sin(angle) * radius
+    return x + round * math.sin(tilt), radius + round * math.cos(tilt), math.cos(angle)
+end
+
+-- Each colour's fireballs circle at their own slant, in degrees, spread evenly either side of
+-- upright like the rings of an atom: one colour upright, two crossing, three a fan, and so on.
+local FIRE_TILTS = {
+    { 0 },
+    { -30, 30 },
+    { -40, 0, 40 },
+    { -45, -15, 15, 45 },
+}
+local function FireTilt(color, colors)
+    local tilts = FIRE_TILTS[colors]
+    local degrees = tilts and tilts[color] or (-45 + 90 * (color - 1) / math.max(1, colors - 1))
+    return math.rad(degrees)
+end
+
+-- How many trail copies a fireball gets on a box this size: enough to keep them about
+-- FIRE_TRAIL_SPACING px apart along the same length of trail (FIRE_TRAIL_LENGTH of a run), so a
+-- big plate's fireballs, which move further in the same time, get more copies, not wider gaps.
+local function TrailCopies(width, height)
+    local path = 2 * width + 2 * math.pi * (height / 2) * FIRE_TURNS -- px in one run, roughly
+    local copies = math.ceil(FIRE_TRAIL_LENGTH * path / FIRE_TRAIL_SPACING)
+    return math.max(FIRE_TRAIL_MIN, math.min(FIRE_TRAIL_MAX, copies))
+end
+
+-- A glow texture for a fireball, in its colour.
+local function NewFirePart(self, ball, sublevel)
+    local part = self:CreateTexture(nil, "OVERLAY", nil, sublevel)
+    part:SetTexture(FIRE_TEXTURE)
+    part:SetBlendMode("ADD")
+    if ball.color then part:SetVertexColor(ball.color[1], ball.color[2], ball.color[3]) end
+    part:Hide()
+    return part
+end
+
+local function FireUpdate(self, elapsed)
+    self.lap = (self.lap + elapsed / (Period(self.style.key) * FIRE_RUN)) % 1
+    local ok, width, height = pcall(self.GetSize, self)
+    width, height = ok and PlainNumber(width), ok and PlainNumber(height)
+    if not width or not height then return end
+    local copies = TrailCopies(width, height)
+    local gap = FIRE_TRAIL_LENGTH / copies
+    -- Many copies overlap more, so each is dimmer, keeping the trail about as bright.
+    local trailAlpha = math.min(1, math.sqrt(FIRE_TRAIL_MIN / copies))
+    for _, ball in ipairs(self.activeBalls) do
+        -- A flame's flicker: two quick waves out of step.
+        local flicker = 0.85 + 0.15 * math.sin(self.clock * 23 + ball.phase) * math.sin(self.clock * 7)
+        for k = 1, math.max(copies + 1, #ball.parts) do
+            local part = ball.parts[k]
+            if k <= copies + 1 then
+                if not part then
+                    part = NewFirePart(self, ball, k == 1 and 2 or 1)
+                    ball.parts[k] = part
+                end
+                local x, y, depth = FirePoint(width, height, self.lap - (k - 1) * gap, ball.offset, ball.tilt)
+                local near = (depth + 1) / 2                -- 0 behind, 1 in front
+                local fade = 1 - (k - 1) / (copies + 1)    -- the trail thins and fades
+                local size = FIRE_SIZE * (1 + FIRE_DEPTH * depth) * (0.4 + 0.6 * fade)
+                local alpha = (0.25 + 0.75 * near) * fade * flicker
+                part:SetSize(size, size)
+                part:SetPoint("CENTER", self, "BOTTOMLEFT", x, y)
+                part:SetAlpha(k == 1 and alpha or alpha * trailAlpha)
+                part:Show()
+                if k == 1 then
+                    local core = size * FIRE_CORE * flicker
+                    ball.core:SetSize(core, core)
+                    ball.core:SetPoint("CENTER", self, "BOTTOMLEFT", x, y)
+                    ball.core:SetAlpha(alpha)
+                end
+            elseif part then
+                part:Hide()
+            end
+        end
+    end
+end
+
+-- One fireball: its glow, and its trail (made as needed), in its colour, and a hot centre near
+-- white.
+local function NewFireball(self)
+    local ball = { parts = {}, phase = math.random() * 2 * math.pi }
+    ball.core = NewFirePart(self, ball, 3)
+    return ball
+end
+
+local function ShowFireball(ball, color, shown)
+    if color then ball.color = color end
+    for _, part in ipairs(ball.parts) do
+        if color then part:SetVertexColor(color[1], color[2], color[3]) end
+        if not shown then part:Hide() end -- FireUpdate shows the ones in use
+    end
+    if color then
+        -- The centre burns hotter: most of the way to white.
+        ball.core:SetVertexColor(color[1] + (1 - color[1]) * 0.6, color[2] + (1 - color[2]) * 0.6,
+            color[3] + (1 - color[3]) * 0.6)
+    end
+    ball.core:SetShown(shown)
+end
+
+-- Flames: a small fire hanging upside down under the plate, like a fireplace's flames turned over:
+-- tallest in the middle and tapering to nothing at the ends. Embers start at the plate's bottom
+-- edge, hot (near white), and drift down, shrinking, wavering and fading into their colour.
+local function FlameShape(u) -- 0 at the ends, 1 in the middle
+    return math.sin(math.pi * u) ^ FLAME_TAPER
+end
+
+-- A new ember's place along the plate, more of them towards the middle.
+local function NewEmber(ember)
+    ember.u = 0.5 + (math.random() + math.random() - 1) * 0.5
+    ember.phase = math.random() * 2 * math.pi
+    ember.reach = 0.7 + 0.3 * math.random() -- how far down this one gets, of the most there
+end
+
+local function FlamesUpdate(self, elapsed)
+    local ok, width, height = pcall(self.GetSize, self)
+    width, height = ok and PlainNumber(width), ok and PlainNumber(height)
+    if not width or not height then return end
+    local colors = self.colors
+    if not colors or #colors == 0 then return end
+    local count = math.max(FLAME_MIN, math.min(FLAME_MAX, math.floor(width / FLAME_SPACING)))
+    local step = elapsed / (Period(self.style.key) * FLAME_SPEED)
+    local pad = self.pad or SPARK_PAD
+    -- Where the embers start: the covered region's top edge (rising) or bottom edge (hanging).
+    local start, direction = pad, -1
+    if FLAME_ABOVE then start, direction = height - pad, 1 end
+    for i = 1, math.max(count, #self.embers) do
+        local ember = self.embers[i]
+        if i <= count then
+            if not ember then
+                ember = self:CreateTexture(nil, "OVERLAY")
+                ember:SetTexture(FIRE_TEXTURE)
+                ember:SetBlendMode("ADD")
+                NewEmber(ember)
+                ember.life = (i - 1) / count -- spread out, so they don't all start together
+                self.embers[i] = ember
+            end
+            ember.life = ember.life + step
+            if ember.life >= 1 then
+                ember.life = ember.life % 1
+                NewEmber(ember)
+            end
+            local life, shape = ember.life, FlameShape(ember.u)
+            local color = colors[(i - 1) % #colors + 1]
+            -- Hot at the plate, its own colour further down.
+            local hot = (1 - life) ^ 2 * FLAME_HOT
+            ember:SetVertexColor(color[1] + (1 - color[1]) * hot, color[2] + (1 - color[2]) * hot,
+                color[3] + (1 - color[3]) * hot)
+            local x = ember.u * width + math.sin(self.clock * 6 + ember.phase) * FLAME_WAVER * life
+            local y = start + direction * life * FLAME_HEIGHT * shape * ember.reach
+            local size = FLAME_SIZE * (0.45 + 0.55 * shape) * (1 - 0.6 * life)
+            ember:SetSize(size, size)
+            ember:SetPoint("CENTER", self, "BOTTOMLEFT", x, y)
+            ember:SetAlpha(math.min(1, life / 0.15) * (1 - life) * (0.5 + 0.5 * shape))
+            ember:Show()
+        elseif ember then
+            ember:Hide()
+        end
+    end
+end
+
 local function SparkleUpdate(self, elapsed)
     self.clock = self.clock + elapsed
+    -- The Intensity slider, read each frame so moving it shows at once; alphaScale: the settings
+    -- page's previews dim while NOH is off.
+    self:SetAlpha(Intensity(self.style and self.style.key) * (self.alphaScale or 1))
+    if self.style.fire then return FireUpdate(self, elapsed) end
+    if self.style.flames then return FlamesUpdate(self, elapsed) end
     if self.style.ping then
         -- Each wave grows from the edge outwards and fades, then starts again at the edge.
-        self.lap = (self.lap + elapsed / (Period() * PING_SPEED * PING_CYCLE)) % 1
+        self.lap = (self.lap + elapsed / (Period(self.style.key) * PING_SPEED * PING_CYCLE)) % 1
         for _, wave in ipairs(self.activeWaves) do
             local cycle = (self.lap + wave.offset) % 1
             -- Starting again: it takes the next colour, so added or removed colours come in and go
@@ -167,14 +401,18 @@ local function SparkleUpdate(self, elapsed)
         return
     end
     -- Moved on by the speed of the moment, so changing the speed doesn't make the ring jump.
-    self.lap = (self.lap + elapsed / Period()) % 1
+    self.lap = (self.lap + elapsed / Period(self.style.key)) % 1
     local ok, width, height = pcall(self.GetSize, self)
     width, height = ok and PlainNumber(width), ok and PlainNumber(height)
     if not width or not height then return end
     for _, spark in ipairs(self.active) do
         local x, y = PlaceOnEdge(width, height, spark.offset + self.lap)
         spark:SetPoint("CENTER", self, "BOTTOMLEFT", x, y)
-        spark:SetAlpha(SPARK_ALPHA * (0.55 + 0.45 * math.sin(self.clock * 5 + spark.phase)))
+        if self.style.steady then
+            spark:SetAlpha(SPARK_ALPHA)
+        else
+            spark:SetAlpha(SPARK_ALPHA * (0.55 + 0.45 * math.sin(self.clock * 5 + spark.phase)))
+        end
     end
 end
 
@@ -184,7 +422,7 @@ local function ApplyStyle(self)
     local style = STYLE_BY_KEY[key] or STYLE_BY_KEY[ns.DEFAULT_SPARKLE_STYLE]
     if self.style == style then return end
     self.style = style
-    if style.ping then return end
+    if style.ping or style.fire or style.flames then return end
     for i, spark in ipairs(self.sparks) do
         spark:SetTexture(style.texture)
         local size = style.sizes[(i - 1) % #style.sizes + 1]
@@ -270,15 +508,19 @@ end
 -- Puts the glow round region in colors ({ { r, g, b }, ... }), shared out equally: the ring uses
 -- the most sparks up to SPARK_COUNT that divide evenly (39 for three colours); the ping, always
 -- PING_WAVES waves, each taking the next colour as it starts. pad: px outside region (SPARK_PAD unless given).
-local function SparkleCover(self, region, colors, pad)
+local function SparkleCover(self, region, colors, pad, bar)
     pad = pad or SPARK_PAD
     ApplyStyle(self)
+    -- Flames hang under the health bar alone (bar), not the name, level, auras or cast bar.
+    if self.style.flames then region, pad = bar or region, 0 end
+    self.pad = pad
     self:ClearAllPoints()
     self:SetPoint("TOPLEFT", region, "TOPLEFT", -pad, pad)
     self:SetPoint("BOTTOMRIGHT", region, "BOTTOMRIGHT", pad, -pad)
     local n = math.max(1, #colors)
-    local ping = self.style.ping
-    local count = ping and PING_WAVES or SPARK_COUNT - SPARK_COUNT % n
+    local ping, fire, flames = self.style.ping, self.style.fire, self.style.flames
+    local sparkCount = math.min(SPARK_COUNT, self.style.count or SPARK_COUNT)
+    local count = ping and PING_WAVES or sparkCount - sparkCount % n
     -- A different set of colours from last time (a sparkle switched on or off): every wave is
     -- coloured again at once, rather than waiting for the old colours to fade out.
     local changed = not self.colors or #self.colors ~= #colors
@@ -290,7 +532,7 @@ local function SparkleCover(self, region, colors, pad)
     wipe(self.active)
     wipe(self.activeWaves)
     for i, spark in ipairs(self.sparks) do
-        if not ping and i <= count then
+        if not ping and not fire and not flames and i <= count then
             local color = colors[(i - 1) % n + 1]
             spark.offset = (i - 1) / count
             spark:SetVertexColor(color[1], color[2], color[3])
@@ -320,7 +562,39 @@ local function SparkleCover(self, region, colors, pad)
     -- colours keep their order as the waves come round.
     table.sort(fresh, function(a, b) return (self.lap + a.offset) % 1 > (self.lap + b.offset) % 1 end)
     for _, wave in ipairs(fresh) do PaintWave(wave, NextColor(self)) end
+    -- Fire: FIRE_BALLS fireballs, spaced evenly round the run, on FIRE_PLANES slants in turn, the
+    -- colours shared out evenly among them in turn.
+    wipe(self.activeBalls)
+    local balls = fire and FIRE_BALLS or 0
+    for i = 1, math.max(balls, #self.balls) do
+        local ball = self.balls[i]
+        if i <= balls then
+            if not ball then
+                ball = NewFireball(self)
+                self.balls[i] = ball
+            end
+            ball.offset = (i - 1) / balls
+            ball.tilt = FireTilt((i - 1) % FIRE_PLANES + 1, FIRE_PLANES)
+            ShowFireball(ball, colors[(i - 1) % n + 1], true)
+            self.activeBalls[#self.activeBalls + 1] = ball
+        elseif ball then
+            ShowFireball(ball, nil, false)
+        end
+    end
+    if not flames then
+        for _, ember in ipairs(self.embers) do ember:Hide() end -- FlamesUpdate shows the ones in use
+    end
     self:Show()
+end
+
+-- ForeverUI's plate's health bar, by the names it might have (none confirmed); else the plate
+-- itself, which is mostly its bar.
+function ns.ForeverHealthBar(fuiPlate)
+    for _, key in ipairs({ "health", "healthBar", "HealthBar", "bar", "Health" }) do
+        local bar = rawget(fuiPlate, key)
+        if type(bar) == "table" and bar.GetObjectType then return bar end
+    end
+    return fuiPlate
 end
 
 -- How far past the covered region a look draws at most, in px (with the usual pad): the ping's
@@ -329,9 +603,39 @@ function ns.SparkleReach(styleKey)
     local style = STYLE_BY_KEY[styleKey]
     if not style then return SPARK_PAD end
     if style.ping then return SPARK_PAD + PING_DISTANCE end
+    if style.fire then return SPARK_PAD + FIRE_SIZE * (1 + FIRE_DEPTH) / 2 end
+    if style.flames then return SPARK_PAD + FLAME_HEIGHT + FLAME_SIZE / 2 end
     local biggest = 0
     for _, size in ipairs(style.sizes or {}) do biggest = math.max(biggest, size) end
     return SPARK_PAD + biggest / 2
+end
+
+-- Isolating looks (isolate = true) keep the plate's cast bar and title clear of the glow: those
+-- are pushed further away by how far the glow reaches past the plate. ns.IsolatePush gives that
+-- distance for a look (the chosen one unless given; pad: the glow's gap from the plate, if not
+-- the usual), 0 for a look that doesn't isolate.
+function ns.IsolatePush(styleKey, pad)
+    local style = STYLE_BY_KEY[styleKey or (ns.db and ns.db.sparkleStyle) or ns.DEFAULT_SPARKLE_STYLE]
+    if not style or not style.isolate then return 0 end
+    return ns.SparkleReach(style.key) + ((pad or SPARK_PAD) - SPARK_PAD)
+end
+
+-- Moves a ForeverUI plate's cast bar and title push px further below it (0: back where ForeverUI
+-- puts them; it anchors them once, when it builds the plate). Not a Blizzard frame, so no taint.
+local foreverPush = setmetatable({}, { __mode = "k" })
+function ns.IsolateForeverPlate(plate, push)
+    push = push or 0
+    if not plate or (foreverPush[plate] or 0) == push then return end
+    foreverPush[plate] = push
+    local castBar, title = rawget(plate, "cast"), rawget(plate, "title")
+    if castBar and castBar.SetPoint then
+        castBar:ClearAllPoints()
+        castBar:SetPoint("TOPLEFT", plate, "BOTTOMLEFT", 0, -4 - push)
+    end
+    if title and title.SetPoint then
+        title:ClearAllPoints()
+        title:SetPoint("TOP", plate, "BOTTOM", 0, -1 - push)
+    end
 end
 
 -- fixedStyle: a look's key, to always use that one (the settings page's previews); otherwise it
@@ -345,6 +649,8 @@ function ns.NewSparkle(parent, fixedStyle)
     frame.fixedStyle = fixedStyle
     frame.sparks, frame.active = {}, {}
     frame.waves, frame.activeWaves = {}, {}
+    frame.balls, frame.activeBalls = {}, {}
+    frame.embers = {}
     for i = 1, SPARK_COUNT do
         local spark = frame:CreateTexture(nil, "OVERLAY")
         spark:SetBlendMode("ADD")
@@ -359,7 +665,7 @@ function ns.NewSparkle(parent, fixedStyle)
 end
 
 local cursorSparkle = ns.NewSparkle(holder)
-cursorSparkle:SetFrameLevel(holder:GetFrameLevel() + 20) -- over the plate
+cursorSparkle:SetFrameLevel(holder:GetFrameLevel() + 100) -- over everything on the plate
 
 ---------------------------------------------------------------------------
 -- ForeverUI's look
@@ -493,6 +799,7 @@ levelSkull:Hide()
 local cast = CreateFrame("StatusBar", nil, blizzard)
 cast:SetSize(BAR_WIDTH, CAST_HEIGHT)
 cast:SetPoint("TOP", health, "BOTTOM", 0, -7)
+local castPush = 0 -- px the cast bar sits further down, clear of an isolating glow
 if not pcall(cast.SetStatusBarTexture, cast, "UI-CastingBar-Full-Standard") then
     cast:SetStatusBarTexture("Interface\\TargetingFrame\\UI-StatusBar")
     cast:SetStatusBarColor(1, 0.7, 0)
@@ -724,7 +1031,7 @@ local function ShowBlizzard(unit)
     local total = name:GetStringHeight()
     if not nameOnly then
         total = total + 6 + BAR_HEIGHT + (BAR_BG_HEIGHT - BAR_HEIGHT) / 2
-        if cast:IsShown() then total = total + 7 + CAST_HEIGHT + 1 + cast.text:GetStringHeight() end
+        if cast:IsShown() then total = total + 7 + castPush + CAST_HEIGHT + 1 + cast.text:GetStringHeight() end
     end
     blizzard:SetSize(width, total)
     blizzard:Show()
@@ -753,9 +1060,9 @@ local function PlaceGroupLabel(text, style, blizzardHeight)
         -- Below anything ForeverUI hangs under its plate (an NPC title, the cast bar).
         local below = 2
         local title = rawget(fuiPlate, "title")
-        if title and title:IsShown() then below = math.max(below, title:GetStringHeight() + 3) end
+        if title and title:IsShown() then below = math.max(below, title:GetStringHeight() + 3 + castPush) end
         local castBar = rawget(fuiPlate, "cast")
-        if castBar and castBar:IsShown() then below = math.max(below, castBar:GetHeight() + 6) end
+        if castBar and castBar:IsShown() then below = math.max(below, castBar:GetHeight() + 6 + castPush) end
         groupLabel:SetPoint("TOP", fuiPlate, "BOTTOM", 0, -below)
     else
         -- The plate is drawn at the game's plate scale; the label at normal size.
@@ -773,10 +1080,16 @@ ns.Card = {}
 
 function ns.Card.ShowFor(unit)
     local labels = ns.GroupLabels(unit)
+    -- An isolating glow pushes the cast bar (and ForeverUI's title) down out of its way.
+    local colors = ns.SparkleColors(unit)
+    castPush = colors and ns.IsolatePush() or 0
+    cast:ClearAllPoints()
+    cast:SetPoint("TOP", health, "BOTTOM", 0, -7 - castPush)
     if ShowForeverUI(unit) then
         blizzard:Hide()
+        ns.IsolateForeverPlate(fuiPlate, castPush)
         -- ForeverUI hangs its cast bar under the plate; keep it, and the label, off the cursor.
-        cursorGap = 48 + PlaceGroupLabel(labels, "ForeverUI")
+        cursorGap = 48 + castPush + PlaceGroupLabel(labels, "ForeverUI")
         ns.Card.style = "ForeverUI"
     else
         if fuiPlate then fuiPlate:Hide() end
@@ -787,13 +1100,15 @@ function ns.Card.ShowFor(unit)
         ns.Card.style = "Blizzard"
     end
     -- Group sparkle round the plate: ForeverUI's box, or the Blizzard look's name, bar and level
-    -- (just the name if names only).
-    local colors = ns.SparkleColors(unit)
+    -- (just the name if names only); the cast bar too unless the glow pushed it out of the way.
     if colors then
         local region = ns.Card.style == "ForeverUI" and fuiPlate
             or (health:IsShown()
-                and ns.FitBounds(cursorBounds, health, name, levelFrame, LEVEL_GAP, CURSOR_EXTRAS) or name)
-        cursorSparkle:Cover(region, colors)
+                and ns.FitBounds(cursorBounds, health, name, levelFrame, LEVEL_GAP,
+                    castPush == 0 and CURSOR_EXTRAS or nil) or name)
+        local bar = ns.Card.style == "ForeverUI" and ns.ForeverHealthBar(fuiPlate)
+            or (health:IsShown() and health or region)
+        cursorSparkle:Cover(region, colors, nil, bar)
     else
         cursorSparkle:Hide()
     end
@@ -806,4 +1121,105 @@ end
 
 function ns.Card.IsShown()
     return holder:IsShown()
+end
+
+---------------------------------------------------------------------------
+-- Sample plates for the settings page's Glow previews
+---------------------------------------------------------------------------
+
+-- A small plate for your own character in the look the hover plate uses right now: ForeverUI's
+-- when its nameplates run, else the game's (the same art as the Blizzard look above). Returns an
+-- object; sample:Refresh() picks the look and returns what the glow wraps, the health bar alone
+-- (for Flames), and the plate's width and height.
+local SAMPLE_NAME_HEIGHT = 12 -- px, about the nameplate font's height
+
+function ns.NewPreviewPlate(parent)
+    local sample = {}
+
+    -- The game's look: your name over a health bar, your level in its box to the right.
+    local blizz = CreateFrame("Frame", nil, parent)
+    blizz:SetSize(BAR_WIDTH + LEVEL_GAP + LEVEL_WIDTH, SAMPLE_NAME_HEIGHT + 6 + BAR_HEIGHT)
+    blizz:SetPoint("CENTER")
+    local bar = CreateFrame("StatusBar", nil, blizz)
+    bar:SetSize(BAR_WIDTH, BAR_HEIGHT)
+    bar:SetPoint("BOTTOMLEFT")
+    if not pcall(bar.SetStatusBarTexture, bar, "UI-HUD-CoolDownManager-Bar") then
+        bar:SetStatusBarTexture("Interface\\TargetingFrame\\UI-StatusBar")
+    end
+    local barArt = bar:GetStatusBarTexture()
+    if barArt and barArt.SetAtlas then pcall(barArt.SetAtlas, barArt, "UI-HUD-CoolDownManager-Bar") end
+    bar:SetMinMaxValues(0, 1)
+    bar:SetValue(1)
+    local barBg = bar:CreateTexture(nil, "BACKGROUND")
+    barBg:SetSize(BAR_BG_WIDTH - BG_SHRINK, BAR_BG_HEIGHT - BG_SHRINK)
+    barBg:SetPoint("CENTER")
+    Art(barBg, "UI-HUD-CoolDownManager-Bar-BG", 0, 0, 0, 0.8)
+    barBg:SetAlpha(BG_ALPHA)
+    local sampleName = blizz:CreateFontString(nil, "OVERLAY")
+    Font(sampleName, "SystemFont_NamePlate_Outlined", "GameFontNormalSmall")
+    sampleName:SetPoint("BOTTOM", bar, "TOP", 0, 6)
+    sampleName:SetWordWrap(false)
+    local level = CreateFrame("Frame", nil, blizz)
+    level:SetSize(LEVEL_WIDTH, LEVEL_HEIGHT)
+    level:SetPoint("LEFT", bar, "RIGHT", LEVEL_GAP, 0)
+    local levelArt = level:CreateTexture(nil, "BACKGROUND")
+    levelArt:SetAllPoints()
+    Art(levelArt, "UI-HUD-Nameplates-LevelIndicator", 0, 0, 0, 0.8)
+    local sampleLevel = level:CreateFontString(nil, "OVERLAY")
+    Font(sampleLevel, "SystemFont_NamePlateLevel", "GameFontNormalSmall")
+    sampleLevel:SetPoint("CENTER")
+    sampleLevel:SetTextColor(1, 0.82, 0)
+
+    local fui -- ForeverUI's own plate, built on first use
+
+    function sample:Refresh()
+        local module = ForeverUINameplates()
+        if module then
+            if not fui then
+                local ok, plate = pcall(module.Build, parent)
+                if ok and plate then
+                    fui = plate
+                    fui:ClearAllPoints()
+                    fui:SetPoint("CENTER")
+                end
+            end
+            if fui and type(module.PaintPreview) == "function" then
+                -- ForeverUI's own preview painter (what its settings page uses): made-up numbers,
+                -- no unit, its normal size. Feeding it a real unit instead went through its
+                -- nameplate rules and scale.
+                local okLevel, level = pcall(UnitLevel, "player")
+                local ok = pcall(module.PaintPreview, fui, {
+                    name = UnitName("player") or "Player",
+                    level = okLevel and type(level) == "number" and tostring(level) or "",
+                    percent = 100, colour = "friendlyColor", note = "friendly",
+                })
+                if ok then
+                    fui:SetAlpha(1)
+                    fui:Show()
+                    blizz:Hide()
+                    local width, height = PlainNumber(fui:GetWidth()), PlainNumber(fui:GetHeight())
+                    return fui, ns.ForeverHealthBar(fui), width or blizz:GetWidth(), height or blizz:GetHeight()
+                end
+                fui:Hide()
+            elseif fui then
+                fui:Hide()
+            end
+        end
+        -- The game's look, in your own colours: white name, the bar in your class colour if the
+        -- game colours friendly players' bars by class, else its friendly-player blue.
+        SetText(sampleName, UnitName("player") or "Player")
+        sampleName:SetTextColor(1, 1, 1)
+        local r, g, b = ClassColor("player")
+        if r and CVarOn("nameplateShowFriendlyClassColor") then
+            bar:SetStatusBarColor(r, g, b)
+        else
+            bar:SetStatusBarColor(unpack(FRIENDLY_PLAYER_COLOR))
+        end
+        local okLevel, value = pcall(UnitLevel, "player")
+        SetText(sampleLevel, okLevel and value or "")
+        blizz:Show()
+        return blizz, bar, blizz:GetWidth(), blizz:GetHeight()
+    end
+
+    return sample
 end

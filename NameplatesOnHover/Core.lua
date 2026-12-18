@@ -99,6 +99,9 @@ ns.DEFAULTS = {
     -- The Glow box: how fast the sparkles go round (1 slow to 5 fast) and their look (a key in
     -- ns.SPARKLE_STYLES, Card.lua).
     sparkleSpeed = 3,
+    sparkleIntensity = 5,
+    sparkleSpeeds = {},      -- each look's own speed, by its key (falls back to sparkleSpeed)
+    sparkleIntensities = {}, -- and its own intensity (falls back to sparkleIntensity)
     sparkleStyle = "dots",
     -- The settings in their own window (Pop Out) instead of the Options window. Where the window
     -- sits and its size go in window = { point, relativePoint, x, y, width, height }.
@@ -1413,6 +1416,7 @@ local sparkles, spareSparkles = {}, {}
 local function ReleaseSparkle(plate)
     local sparkle = sparkles[plate]
     if not sparkle then return end
+    ns.IsolateForeverPlate(rawget(plate, "foreverPlate"), 0) -- its cast bar and title back home
     sparkles[plate] = nil
     sparkle:Hide()
     sparkle:ClearAllPoints()
@@ -1504,6 +1508,37 @@ local function SparkleRegion(plate, sparkle)
     return plate
 end
 
+-- The plate's health bar alone, for the Flames look: ForeverUI's if its plate is shown, else the
+-- game's; nil if neither is shown.
+local function PlateHealthBar(plate)
+    local fuiPlate = rawget(plate, "foreverPlate")
+    if fuiPlate and Safe(fuiPlate.IsShown, fuiPlate) then return ns.ForeverHealthBar(fuiPlate) end
+    local unitFrame = rawget(plate, "UnitFrame")
+    local container = unitFrame and rawget(unitFrame, "HealthBarsContainer")
+    local bar = unitFrame and (rawget(unitFrame, "healthBar") or (container and rawget(container, "healthBar")))
+    if bar and Safe(bar.IsShown, bar) then return bar end
+    return nil
+end
+
+-- Flames draw over everything on the plate: in the plate's own strata, above the frame level of
+-- its every part we know. The other looks sit behind, in BACKGROUND.
+local FLAMES_ABOVE = 50 -- frame levels over the plate's highest part
+local function LayerSparkle(sparkle, plate, bar)
+    if not sparkle.style or not sparkle.style.flames then
+        sparkle:SetFrameStrata("BACKGROUND")
+        return
+    end
+    local strata = Safe(plate.GetFrameStrata, plate)
+    if type(strata) ~= "string" or IsSecret(strata) then strata = "LOW" end
+    local top = 0
+    for _, frame in ipairs({ plate, rawget(plate, "UnitFrame"), rawget(plate, "foreverPlate"), bar }) do
+        local level = frame and frame.GetFrameLevel and Safe(frame.GetFrameLevel, frame)
+        if type(level) == "number" and not IsSecret(level) and level > top then top = level end
+    end
+    sparkle:SetFrameStrata(strata)
+    sparkle:SetFrameLevel(math.min(9000, top + FLAMES_ABOVE))
+end
+
 local function ShowSparkle(plate, colors, pad)
     local sparkle = sparkles[plate]
     if not sparkle then
@@ -1514,7 +1549,15 @@ local function ShowSparkle(plate, colors, pad)
         end
         sparkles[plate] = sparkle
     end
-    sparkle:Cover(SparkleRegion(plate, sparkle), colors, pad)
+    local bar = PlateHealthBar(plate)
+    sparkle:Cover(SparkleRegion(plate, sparkle), colors, pad, bar)
+    LayerSparkle(sparkle, plate, bar)
+    -- An isolating glow pushes a ForeverUI plate's cast bar and title out of its way. (The game's
+    -- own plates' parts are Blizzard frames: moving them would taint, so the glow wraps them.)
+    local fuiPlate = rawget(plate, "foreverPlate")
+    if fuiPlate and Safe(fuiPlate.IsShown, fuiPlate) then
+        ns.IsolateForeverPlate(fuiPlate, ns.IsolatePush(nil, pad))
+    end
 end
 
 local function SetLook(plate, look, unit)

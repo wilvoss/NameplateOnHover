@@ -2,7 +2,7 @@
 ## Title: Nameplates on Hover
 ## Notes: Hides nameplates until you hover over a unit or select it.
 ## Author: Wil Voss
-## Version: 0.9.0-alpha.3
+## Version: 0.9.0-alpha.4
 ## SavedVariables: NameplatesOnHoverDB
 ## IconTexture: Interface\Icons\INV_Misc_Spyglass_03
 ## Category: Interface

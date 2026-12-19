@@ -1,10 +1,11 @@
 // testkit          (npm run kit)          dist/kits/NOH-Tester-Kit-<version>.zip: the add-on as it
 //                                         is now, with one-time installers for Windows and Mac
+// testkit open     (npm run kit:open)     shows the kit in File Explorer (making one does too)
 // testkit version  (npm run kit:version)  the add-on's version, and whether its kit is up to date
 // testkit dev      (npm run dev)          installs your dev version in your own game (dev.mjs)
 import fs from "node:fs";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { spawn } from "node:child_process";
 import { unzipSync } from "fflate";
 import { ADDON, DIST, TESTER_DIR, addonEntries, buildNumber, checkLua, readVersion, writeFile, zipFolder } from "./lib.mjs";
 import { installDev } from "./dev.mjs";
@@ -36,14 +37,22 @@ function kitMatches(entries) {
     && names(entries).every((name) => Buffer.from(old[name]).equals(entries[name]));
 }
 
-// The zip's name in bold cyan, then its folder as a clickable link (Ctrl+click in VS Code's
-// terminal). Plain text when the output isn't a terminal.
+// The zip's name in bold cyan, then its folder. Plain text when the output isn't a terminal.
 function describeKit() {
   const zip = path.basename(kitFile);
   const folder = path.dirname(kitFile);
   if (!process.stdout.isTTY) return `  ${zip}\n  in ${folder}`;
-  const link = `\x1b]8;;${pathToFileURL(folder).href}\x1b\\${folder}\x1b]8;;\x1b\\`;
-  return `  \x1b[1;96m${zip}\x1b[0m\n  in ${link}`;
+  return `  \x1b[1;96m${zip}\x1b[0m\n  in ${folder}`;
+}
+
+// Opens File Explorer with the kit selected. (A link in VS Code's terminal can only open a project
+// folder in VS Code's own sidebar.)
+function showKit() {
+  if (process.platform !== "win32") return;
+  const explorer = spawn("explorer.exe", [`/select,"${kitFile}"`],
+    { detached: true, stdio: "ignore", windowsVerbatimArguments: true });
+  explorer.on("error", () => console.log("File Explorer couldn't be opened."));
+  explorer.unref();
 }
 
 try {
@@ -59,6 +68,11 @@ try {
       console.log(`\nNote: this replaced an earlier ${version} kit with different contents. If you already sent that`
         + `\none, change "## Version:" in ${ADDON}.toc and run testkit again, so testers can tell them apart.`);
     }
+    if (process.stdout.isTTY) showKit();
+  } else if (command === "open") {
+    if (!exists) throw new Error(`No kit for ${version} yet: testkit makes one.`);
+    console.log(describeKit());
+    showKit();
   } else if (command === "version") {
     console.log(`Add-on version: ${version}`);
     if (!exists) console.log("No kit for this version yet: testkit makes one.");
@@ -67,7 +81,7 @@ try {
   } else if (command === "dev") {
     installDev();
   } else {
-    throw new Error("Use testkit (make the kit), testkit version, or testkit dev (install your dev version).");
+    throw new Error("Use testkit (make the kit), testkit open (show it in File Explorer), testkit version, or testkit dev (install your dev version).");
   }
 } catch (error) {
   console.error(error.message);

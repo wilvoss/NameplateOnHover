@@ -2252,7 +2252,8 @@ end
 -- (GLOBAL_MOUSE_DOWN). Clicking the game's Menu button takes the focus away first, so the Menu
 -- leaves the window open.
 -- Out of combat the window takes the Escape key itself, so only it closes. In combat add-ons can't
--- choose which keys to pass on, so it goes in the game's list of windows Escape closes instead.
+-- choose which keys to pass on. So while it has focus it's also in the game's list of windows Escape
+-- closes: if the key reaches the game after all, it closes the window rather than opening the Menu.
 local SetWindowFocus
 do
     local focused, passesKeys = false, false
@@ -2270,7 +2271,7 @@ do
         for i, entry in ipairs(UISpecialFrames) do
             if entry == name then listed = i end
         end
-        local wanted = focused and not listens
+        local wanted = focused
         if wanted and not listed then
             table.insert(UISpecialFrames, name)
         elseif listed and not wanted then
@@ -2320,8 +2321,10 @@ do
     end
 end
 
+local WatchMenu
 local function CreateWindow()
     window = CreateFrame("Frame", "NameplatesOnHoverSettingsWindow", UIParent)
+    WatchMenu()
     window:SetFrameStrata("DIALOG")
     window:SetToplevel(true)
     window:SetClampedToScreen(true)
@@ -2428,6 +2431,29 @@ local function CloseOptions()
     if settingsPanel and settingsPanel:IsShown() then
         if not pcall(HideUIPanel, settingsPanel) then settingsPanel:Hide() end
     end
+end
+
+-- When the game's Menu is dismissed (or Options, opened from it), the pop-out window comes to the front
+-- and gets the focus back, so the next Escape closes it (the user's request). Looked at every frame
+-- while the window is open: hooking the Menu's OnHide didn't work in game.
+function WatchMenu()
+    local function MenuUp()
+        for _, name in ipairs({ "GameMenuFrame", "SettingsPanel" }) do
+            local frame = rawget(_G, name)
+            if frame and frame:IsVisible() then return true end
+        end
+        return false
+    end
+    local watcher = CreateFrame("Frame", nil, window)
+    local wasUp = false
+    watcher:SetScript("OnShow", function() wasUp = MenuUp() end)
+    watcher:SetScript("OnUpdate", function()
+        local up = MenuUp()
+        if up == wasUp then return end
+        wasUp = up
+        if not up then window:Raise() end
+        SetWindowFocus(not up)
+    end)
 end
 
 -- keepOptions: leave the Options window open if it is (the minimap button and /noh); the Pop Out

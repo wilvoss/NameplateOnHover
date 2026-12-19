@@ -102,5 +102,5 @@ try {
     Write-Host "Couldn't delete all of the kit. You can delete this folder yourself: $kit"
 }
 Write-Host ''
-Write-Host 'If World of Warcraft is running, type /reload in game.'
+Write-Host "If World of Warcraft is running, quit it completely and start it again. Typing /reload isn't enough."
 exit 0

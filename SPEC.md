@@ -13,7 +13,7 @@ NOH declutters the game's nameplates and makes them more useful. It hides them u
 Core rules:
 
 - 1.1 A unit that is already showing a nameplate never gets a second one. If the one it has is faded, hovering brings it to full opacity (2.6); otherwise hovering does nothing for that unit.
-- 1.2 NOH draws what the game draws for a nameplate, in the game's fixed position above the unit. There is one exception: when a glow would overlap information on the nameplate, that content is shifted just enough to avoid the overlap.
+- 1.2 NOH draws what the game draws for a nameplate, in the game's fixed position above the unit. When a glow would overlap information on the nameplate, that content is shifted just enough to avoid the overlap. The whole nameplate then moves up by as much, so its lowest part stays as far above the unit as before. Flight paths are the other exception (2.14).
 - 1.3 NOH works alongside ForeverUI and respects how it manages and draws nameplates.
 - 1.4 On the game's Options > Nameplates page, NOH concerns itself only with **Friendly Player Nameplates**, its sub-settings, **Always Show Nameplates**, the settings that turn nameplates on or off for the unit types in Reveal For, and how far away nameplates appear (1.9). Every other setting there is left to whatever is drawing the nameplates, the game or ForeverUI, along with its results.
 - 1.5 NOH turns on the game settings it needs by itself: the first time it runs, when NOH is turned on, when a Reveal For type is ticked, and when an Ignored context ends. It remembers how each one was. A setting the player turns off afterwards stays off until they tick the type again or click Fix Now.
@@ -44,7 +44,7 @@ Words used below:
 - 2.5 The hover nameplate disappears when the mouse leaves the unit.
 - 2.6 A nameplate shown because of hovering is at 100% opacity, even if distance or a setting would fade it. The same goes for a faded nameplate that is already showing: it is at 100% while its unit is hovered, and fades again when the mouse leaves.
 - 2.7 Your own character never gets one.
-- 2.8 If the game has no nameplate for the unit, nothing shows.
+- 2.8 If the game has no nameplate for the unit, nothing shows, except on a flight path (2.14).
 - 2.9 The nameplates of a ticked type stay hidden, including ones the player already had on before NOH. They show only when the unit is hovered (or, for a member, when someone in their group is), when it is selected, while it is in combat if its type's combat icon is off (2.13), and through Always On and Hide Others.
 - 2.10 NOH leaves the nameplates of an unticked type alone. Unticking a type doesn't change the game's settings. Ticking it turns that type's nameplates on in the game.
 - 2.11 A unit whose nameplate is on in the game has no name over its head, whatever is ticked under Names. That includes nameplates NOH is hiding, as it does for any nameplate in the game.
@@ -54,6 +54,7 @@ Words used below:
   - Off: NOH leaves units of that type alone while they are in combat, so their nameplates show without hovering. The icon has a red NO symbol (a circle with a diagonal line) over it.
   - It is on by default for the friendly types, and off for Neutral NPCs, Enemy Players, Enemy Pets & Minions and Enemy NPCs.
   - Its tooltip names the type: "Use NOH for Friendly Players in combat." while it's on, and "Don't use NOH for Friendly Players in combat." while it's off. It has no tooltip while disabled.
+- 2.14 On a flight path, hovering a unit the game has no nameplate for shows one that NOH draws at the cursor and that follows it. It looks like the others (section 3), and every other rule for hovering applies to it. It is only for the unit under the mouse, so the rest of a group doesn't appear with it. If the game does have a nameplate for the unit, that one shows instead. It ends on landing.
 
 ## 3. How the hover nameplate looks
 
@@ -124,7 +125,7 @@ An option of Group Focus, off by default. It can't be ticked while no group is t
 - 8.3 Left-clicking the minimap button, or typing `/noh`, opens or closes the settings. Dragging the button moves it round the minimap.
 - 8.4 `/noh reset` puts every NOH setting back to its default, and puts back the game settings NOH had turned on.
 - 8.5 Every change on the settings page takes effect at once, without a reload.
-- 8.6 Pop Out moves the page into its own window, which can be moved and resized. Dock puts it back. The choice is remembered.
+- 8.6 Pop Out moves the page into its own window, which can be moved and resized. Dock puts it back. The choice is remembered. When the game's Menu is dismissed while the window is open, the window comes to the front and gets the focus, so the next Escape closes it.
 - 8.7 NOH's settings are unavailable in combat, and become available again as soon as combat ends:
   - The pop-out window doesn't show. If it is open when combat starts, it closes, and it stays closed until the player opens it again.
   - With the settings in Options > AddOns, everything there is disabled, with a simple message explaining why.

@@ -639,7 +639,8 @@ end
 --   plate: the nameplate of the unit under the mouse in the world, or nil (it's at full opacity)
 --   reveal: hovering shows it, if it's hidden
 --   groups: the ticked groups that unit is in (key -> true); their members' nameplates show too
---   signature: changes whenever any of that does
+--   atCursor: NOH draws the nameplate itself, at the cursor (flight paths only)
+--   signature: changes whenever any of that does, atCursor aside
 local NO_HOVER = { groups = {}, signature = "" }
 local hover = NO_HOVER
 
@@ -674,7 +675,8 @@ local function NoteHover(now)
     entry[target and "selected" or "hovered"] = ("%s, %s %s%s: nameplate %s, hovering reveals it %s (%s)"):format(
         tostring(SafeClassify("mouseover") or "unknown type"), tostring(Ask(UnitClassification, "mouseover")),
         tostring(Ask(UnitCreatureType, "mouseover")), target and ", your target" or "",
-        now.plate and "exists" or "doesn't exist", tostring(now.reveal == true), look)
+        now.plate and "exists" or "doesn't exist", tostring(now.reveal == true),
+        now.atCursor and "flying: drawn at the cursor" or look)
 end
 
 function ns.RecentHoverLines()
@@ -701,6 +703,8 @@ local function ReadHover()
         end
         now.reveal = next(now.groups) ~= nil or TypeEnabled("mouseover") or IsTestUnit("mouseover")
         if now.reveal then parts[#parts + 1] = "reveal" end
+        -- On a flight path the game makes no nameplates, so NOH draws one at the cursor (Card.lua).
+        now.atCursor = now.reveal and not now.plate and Bool(UnitOnTaxi, "player") == true
     end
     now.signature = table.concat(parts, " ")
     pcall(NoteHover, now)
@@ -711,9 +715,17 @@ end
 -- Updating
 ---------------------------------------------------------------------------
 
+local cursorError -- told once
 function ns.Refresh()
     if not db then return end
     local now = ReadHover()
+    local ok, err = true, nil
+    if now.atCursor then ok, err = pcall(ns.Card.ShowFor, "mouseover") end -- every time: its health and cast change
+    if not now.atCursor or not ok then ns.Card.Hide() end
+    if not ok and not cursorError then
+        cursorError = true
+        ns.KeepError("cursor nameplate: " .. tostring(err))
+    end
     local changed = now.signature ~= hover.signature
     hover = now
     if changed then ns.MarkPlates() end
@@ -849,8 +861,6 @@ local function LoadSettings()
     saved.modifierShowsAll, saved.ignoreWithModifier = nil, nil
     -- The group line under the plate, and its setting, are gone.
     saved.showGroupLabels = nil
-    -- NOH draws no nameplates of its own any more, so it needs no sizes for them.
-    saved.plateSizes = nil
     -- Which game settings NOH turned on used to be kept for one only. Friendly player nameplates count
     -- as NOH's while Always On is ticked: unticking it has always undone them.
     if type(saved.turnedOn) ~= "table" then
@@ -2478,6 +2488,7 @@ end
 
 local function MarkPlates()
     PickTestPlates()
+    pcall(ns.Card.NotePlateSizes)
     local now, onScreen = Situation(), {}
     if not now.canHide then RevealAll() end
     RaiseTarget(now.target ~= now.self and now.target or nil)

@@ -90,7 +90,7 @@ main() {
         echo "This kit has deleted itself. Nothing is left running."
     fi
     echo
-    echo "If World of Warcraft is running, type /reload in game."
+    echo "If World of Warcraft is running, quit it completely and start it again. Typing /reload isn't enough."
     exit 0
 }
 

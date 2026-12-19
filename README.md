@@ -4,7 +4,7 @@ A World of Warcraft: Forever add-on that hides nameplates until you want them: h
 
 **Alpha.** This is an early test version (0.9.0-alpha). Much of it hasn't been tested widely in game yet, so expect rough edges, and please report anything that looks wrong.
 
-It reveals the game's own nameplates (or ForeverUI's) rather than drawing new ones, so a unit the game has no nameplate for shows nothing. For that it needs the game's **Always Show Nameplates** on, and the game's nameplates on for the unit types you've ticked. It turns those on by itself, remembers how they were, and keeps the nameplates hidden until you hover over or select the unit. If you turn one of those settings off afterwards, it stays off. As usual in the game, a unit whose nameplate is on has no name over its head, and that includes the hidden ones.
+It reveals the game's own nameplates (or ForeverUI's) rather than drawing new ones, so a unit the game has no nameplate for shows nothing. The one exception is on a flight path, where the game makes none for the units you pass: there the add-on draws one that follows your cursor. For that it needs the game's **Always Show Nameplates** on, and the game's nameplates on for the unit types you've ticked. It turns those on by itself, remembers how they were, and keeps the nameplates hidden until you hover over or select the unit. If you turn one of those settings off afterwards, it stays off. As usual in the game, a unit whose nameplate is on has no name over its head, and that includes the hidden ones.
 
 ## Look
 

@@ -7,6 +7,7 @@
     "check": "node scripts/build.mjs check",
     "build:release": "node scripts/build.mjs release",
     "kit": "node scripts/kit.mjs",
+    "kit:open": "node scripts/kit.mjs open",
     "kit:version": "node scripts/kit.mjs version",
     "dev": "node scripts/kit.mjs dev"
   },

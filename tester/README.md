@@ -19,14 +19,15 @@ Run `npm install` here once (needs Node.js LTS).
 
 | Command | What it does |
 |---|---|
-| `npm run kit` | Checks the Lua and makes the kit for the version in the .toc, from the add-on folder as it is now. |
+| `npm run kit` | Checks the Lua and makes the kit for the version in the .toc, from the add-on folder as it is now. Then opens File Explorer with it selected. |
+| `npm run kit:open` | Opens File Explorer with this version's kit selected. |
 | `npm run kit:version` | The add-on's version, and whether its kit is up to date. |
 | `npm run dev` | Installs the add-on folder as it is now in your own game (`scripts/dev.mjs` has the path). |
 | `npm run check` | Parses every .lua file as Lua 5.1. Building does this too. |
 | `npm run build:release` | `dist/NameplatesOnHover-<version>.zip` for CurseForge. |
 
 Shortcuts in the user's PowerShell profile (`Documents\WindowsPowerShell\profile.ps1`) run the first
-three from any folder: `testkit`, `testkit version` and `testkit dev`.
+four from any folder: `testkit`, `testkit open`, `testkit version` and `testkit dev`.
 
 ## Not committed
 

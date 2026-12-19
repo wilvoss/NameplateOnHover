@@ -16,7 +16,7 @@ Core rules:
 - 1.2 Every other nameplate is in the game's fixed position above its unit. NOH draws what the game draws for a nameplate. When a glow would overlap information on the nameplate, that content is shifted just enough to avoid the overlap. The whole nameplate then moves up by as much, so its lowest part stays as far above the unit, or the cursor, as before.
 - 1.3 NOH works alongside ForeverUI and respects how it manages and draws nameplates.
 - 1.4 On the game's Options > Nameplates page, NOH concerns itself only with **Friendly Player Nameplates**, its sub-settings, **Always Show Nameplates**, the settings that turn nameplates on or off for the unit types in Reveal For, and how far away nameplates appear (1.9). Every other setting there is left to whatever is drawing the nameplates, the game or ForeverUI, along with its results.
-- 1.5 NOH turns on the game settings it needs by itself: the first time it runs, when NOH is turned on, when a Reveal For type is ticked, and when an Ignored context ends. It remembers how each one was. A setting the player turns off afterwards stays off until they tick the type again or click Fix Now.
+- 1.5 NOH turns on the game settings it needs by itself: the first time it runs, when NOH is turned on, when a Reveal For type is ticked, and when an Ignored context ends. It remembers how each one was. A setting the player turns off afterwards stays off until they turn it back on, tick the type again or click Fix Now. That includes after a reload or restart, when ForeverUI turns some of them back on by its own rules: NOH turns those off again.
 - 1.6 The game's settings, and ForeverUI's when its nameplates are on, decide what a nameplate looks like. They also decide which ones show for any unit type that isn't ticked under Reveal For, except as section 5 describes.
 - 1.7 Everything works the same with and without ForeverUI.
 - 1.8 While the selected unit is showing a nameplate, it is drawn in front of every other nameplate above a unit and every other nameplate's glow. The nameplate at the cursor is drawn in front of them all.
@@ -36,7 +36,7 @@ Words used below:
   - NOH is on, and the player isn't in an Ignored context.
   - The mouse is on a unit in the world, not on a unit frame or raid frame.
   - Every ticked modifier key is held.
-  - The unit isn't already showing a nameplate above it.
+  - The unit isn't already showing a nameplate above it, or its name in place of one (2.15).
 - 2.2 The unit types are Friendly Players, Friendly Pets & Minions, Friendly NPCs, Neutral NPCs, Enemy Players, Enemy Pets & Minions and Enemy NPCs, all ticked by default.
 - 2.3 The modifier keys are Shift, Control and Alt, none ticked by default.
 - 2.4 A nameplate counts as already showing if it would be there without the hover: the selected unit's, a member's with Always On and Hide Others, a fighting unit's while its type's combat icon is off, and one of an unticked type. A names-only nameplate, or one faint behind a wall, counts too. One that shows only because another member of the group was hovered doesn't.
@@ -54,6 +54,7 @@ Words used below:
   - It is on by default for the friendly types, and off for Neutral NPCs, Enemy Players, Enemy Pets & Minions and Enemy NPCs.
   - Its tooltip names the type: "Use NOH for Friendly Players in combat." while it's on, and "Don't use NOH for Friendly Players in combat." while it's off. It has no tooltip while disabled.
 - 2.14 In dungeons and raids the game locks the nameplates of friendly units. One that is on stays above its unit, and hovering that unit shows nothing at the cursor.
+- 2.15 The exception to 2.1: if the nameplates of a unit's type are turned off in the game and its name shows over its head instead, hovering it shows nothing at the cursor. If its name doesn't show either, hovering works as usual. The rest of its group still appears (4.2).
 
 ## 3. How the hover nameplate looks
 

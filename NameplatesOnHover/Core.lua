@@ -667,11 +667,15 @@ local function NoteHover(now)
             tostring(Ask(frame.GetEffectiveAlpha, frame))) or "no game frame"
     end
     -- What it was like before it was selected is the useful part, so that's kept apart.
-    entry[target and "selected" or "hovered"] = ("%s, %s %s%s: nameplate %s, hovering reveals it %s (%s)"):format(
+    local quest = C_QuestLog and C_QuestLog.UnitIsRelatedToActiveQuest
+    entry[target and "selected" or "hovered"] = ("%s, %s %s%s: nameplate %s, hovering reveals it %s (%s); "
+        .. "interactive %s, active quest %s, name counts as showing %s"):format(
         tostring(SafeClassify("mouseover") or "unknown type"), tostring(Ask(UnitClassification, "mouseover")),
         tostring(Ask(UnitCreatureType, "mouseover")), target and ", your target" or "",
         now.plate and "exists" or "doesn't exist", tostring(now.reveal == true),
-        (now.atCursor and "drawn at the cursor; over its head: " or "") .. look)
+        (now.atCursor and "drawn at the cursor; over its head: " or "") .. look,
+        tostring(UnitIsInteractable and Ask(UnitIsInteractable, "mouseover")), tostring(quest and Ask(quest, "mouseover")),
+        tostring(not now.plate and Ask(ns.HasNameInstead, "mouseover")))
 end
 
 function ns.RecentHoverLines()
@@ -1217,6 +1221,10 @@ function ns.GameSettingsLine()
     for _, info in ipairs(HOVER_SETTINGS) do
         parts[#parts + 1] = info.cvar:gsub("^nameplateShow", "") .. " " .. tostring(ReadCVar(info.cvar))
     end
+    for _, name in ipairs({ "FriendlyPlayerName", "FriendlyPetName", "EnemyPlayerName", "EnemyPetName", "NPC",
+        "HostleNPC", "InteractiveNPC", "FriendlySpecialNPCName", "NonCombatCreatureName", "ForceHideMinus" }) do
+        parts[#parts + 1] = "name " .. name .. " " .. tostring(ReadCVar("UnitName" .. name))
+    end
     parts[#parts + 1] = "distance " .. tostring(ReadCVar("nameplateMaxDistance"))
     return table.concat(parts, ", ")
 end
@@ -1286,6 +1294,14 @@ end
 -- aside. The game refuses changes in combat, so then it waits; the timer below tries again.
 local function Sync()
     if not Settled() or InCombatLockdown() then return end
+    -- ForeverUI turns these on from its own rules at every login and reload, so the ones the player turned
+    -- off are turned off again.
+    if checkAll and db.enabled and ns.ForeverUINameplates() then
+        for cvar in pairs(db.leftOff) do
+            if ReadCVar(cvar) ~= "0" then WriteCVar(cvar, "0") end
+            lastSettings[cvar] = ReadCVar(cvar)
+        end
+    end
     local want = IsActive()
     if want == db.applied and not (want and checkAll) then
         checkAll = false
@@ -2372,6 +2388,30 @@ local function LockedFriend(unit, plate)
     return false
 end
 
+-- The unit's type has its nameplates off in the game, and the game shows its name over its head instead
+-- (Names, in the game's options): the name is enough, so hovering adds nothing (SPEC.md 2.15). Where
+-- the settings can't tell whether this unit's name shows, the answer is no, so hovering still works.
+local NAME_SETTINGS = { friendlyPlayer = "UnitNameFriendlyPlayerName", friendlyPet = "UnitNameFriendlyPetName",
+    enemyPlayer = "UnitNameEnemyPlayerName", enemyPet = "UnitNameEnemyPetName" }
+local CRITTER = 8 -- the game's number for that creature type
+function ns.HasNameInstead(unit)
+    local category = SafeClassify(unit)
+    if not category or not TypeIsOff(category) then return false end
+    if NAME_SETTINGS[category] then return ReadCVar(NAME_SETTINGS[category]) == "1" end
+    -- The rest are NPCs.
+    if ReadCVar("UnitNameForceHideMinus") == "1" and PlainString(Safe(UnitClassification, unit)) == "minus" then
+        return false
+    end
+    local ok, _, creature = pcall(UnitCreatureType, unit)
+    if ok and not IsSecret(creature) and creature == CRITTER then
+        return ReadCVar("UnitNameNonCombatCreatureName") == "1"
+    end
+    if ReadCVar("UnitNameNPC") == "1" then return true end
+    if category == "enemyNPC" then return ReadCVar("UnitNameHostleNPC") == "1" end -- (the game's spelling)
+    -- Which NPCs the Quest choice names, the game has no known way to ask.
+    return ReadCVar("UnitNameInteractiveNPC") == "1" and Bool(UnitIsInteractable, unit) == true
+end
+
 -- Whether the unit under the mouse gets its nameplate at the cursor (SPEC.md 1.1 and 2.1): only if none
 -- would be showing over its head without the hover. One that only shows because someone else in its group
 -- was hovered a moment ago doesn't count as showing. now is what ReadHover has found so far.
@@ -2379,7 +2419,7 @@ function ns.BelongsAtCursor(now)
     if not now.reveal or Bool(UnitIsUnit, "mouseover", "player") == true then return false end
     local plate = now.plate
     if LockedFriend("mouseover", plate) then return false end
-    if not plate then return true end
+    if not plate then return not ns.HasNameInstead("mouseover") end
     -- The selected unit's is always showing. Nor while NOH can't hide the one there (a probe is running).
     if plate == Safe(C_NamePlate.GetNamePlateForUnit, "target") or not HidingPossible() then return false end
     if HidingWanted() then

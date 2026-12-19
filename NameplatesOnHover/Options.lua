@@ -1813,7 +1813,7 @@ function ns.CreateOptions()
     -- The description, 2 points smaller than the game's normal font. While ForeverUI shows its
     -- tooltips at the cursor (Core.lua then hides them for units in the world), it goes on to say
     -- so, in the tooltips' blue.
-    local DESCRIPTION = "Hover over a unit to reveal its nameplate (ForeverUI compatible)."
+    local DESCRIPTION = "Hover over a unit to reveal its nameplate at your cursor (ForeverUI compatible)."
     local LOCKED_NOTE = "Settings can't be changed in combat. They'll be back as soon as it ends."
     local FOREVERUI_NOTE = "ForeverUI is currently set to show tooltips at the cursor, so its "
         .. "tooltips for units in the world are hidden while NOH is on."

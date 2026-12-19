@@ -1533,13 +1533,12 @@ function ns.NewPreviewPlate(parent)
 end
 
 ---------------------------------------------------------------------------
--- The nameplate at the cursor, on flight paths only
+-- The nameplate at the cursor
 ---------------------------------------------------------------------------
 
--- On a flight path the game makes no nameplates for the units you pass, so there is nothing to reveal.
--- There, and only there (the user's exception, 2026-12-19), NOH draws one itself that follows the
--- cursor: with ForeverUI's own code while its nameplates are on, else in the game's look. Core.lua
--- decides when (ReadHover).
+-- The hovered unit's nameplate follows the cursor, so NOH draws it itself: with ForeverUI's own code
+-- while its nameplates are on, else in the game's look. One that's already showing stays over its unit's
+-- head, like everyone else's, and is the game's or ForeverUI's. Core.lua decides when (ns.BelongsAtCursor).
 do
 
 local function Missing(value) -- a plain nil, asked without comparing (comparing a secret throws)

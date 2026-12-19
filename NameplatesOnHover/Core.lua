@@ -511,12 +511,6 @@ local RELATIONSHIP_TESTS = {
     friends = IsGameFriend,
 }
 
--- Its unit type is ticked. A unit the game won't classify is included: it is shown like the rest.
-local function TypeEnabled(unit)
-    local category = SafeClassify(unit)
-    return not category or db.categories[category] == true
-end
-
 -- /noh glow: a few random friendly players whose plates are on screen sparkle as your target would,
 -- in the settings page preview's colours, to try the look out.
 -- Until it's turned off nobody else counts as in a group, so exactly the number asked for glow. Not saved.
@@ -590,6 +584,7 @@ end
 function ns.SparkleColors(unit, isMember)
     if not db or not unit then return nil end
     if IsTestUnit(unit) then return ns.PreviewSparkleColors() end
+    if testSparkle then return nil end -- only the test's picks glow
     if type(db.sparkleOrder) ~= "table" then TidySparkleOrder() end
     local colors = {}
     for _, key in ipairs(db.sparkleOrder) do
@@ -636,11 +631,11 @@ local function MouseoverInWorld()
 end
 
 -- What the mouse is revealing right now, worked out by ns.Refresh and used by MarkPlate:
---   plate: the nameplate of the unit under the mouse in the world, or nil (it's at full opacity)
---   reveal: hovering shows it, if it's hidden
+--   plate: the game's nameplate of the unit under the mouse in the world, or nil
+--   reveal: hovering shows its nameplate, if it's hidden
 --   groups: the ticked groups that unit is in (key -> true); their members' nameplates show too
---   atCursor: NOH draws the nameplate itself, at the cursor (flight paths only)
---   signature: changes whenever any of that does, atCursor aside
+--   atCursor: NOH draws its nameplate at the cursor (Card.lua), and hides the one over its head
+--   signature: changes whenever any of that does
 local NO_HOVER = { groups = {}, signature = "" }
 local hover = NO_HOVER
 
@@ -676,7 +671,7 @@ local function NoteHover(now)
         tostring(SafeClassify("mouseover") or "unknown type"), tostring(Ask(UnitClassification, "mouseover")),
         tostring(Ask(UnitCreatureType, "mouseover")), target and ", your target" or "",
         now.plate and "exists" or "doesn't exist", tostring(now.reveal == true),
-        now.atCursor and "flying: drawn at the cursor" or look)
+        (now.atCursor and "drawn at the cursor; over its head: " or "") .. look)
 end
 
 function ns.RecentHoverLines()
@@ -701,10 +696,10 @@ local function ReadHover()
                 parts[#parts + 1] = info.key
             end
         end
-        now.reveal = next(now.groups) ~= nil or TypeEnabled("mouseover") or IsTestUnit("mouseover")
-        if now.reveal then parts[#parts + 1] = "reveal" end
-        -- On a flight path the game makes no nameplates, so NOH draws one at the cursor (Card.lua).
-        now.atCursor = now.reveal and not now.plate and Bool(UnitOnTaxi, "player") == true
+        now.reveal = true -- every type: Reveal For only decides what's hidden until then
+        parts[#parts + 1] = "reveal"
+        now.atCursor = ns.BelongsAtCursor(now)
+        if now.atCursor then parts[#parts + 1] = "cursor" end
     end
     now.signature = table.concat(parts, " ")
     pcall(NoteHover, now)
@@ -722,9 +717,12 @@ function ns.Refresh()
     local ok, err = true, nil
     if now.atCursor then ok, err = pcall(ns.Card.ShowFor, "mouseover") end -- every time: its health and cast change
     if not now.atCursor or not ok then ns.Card.Hide() end
-    if not ok and not cursorError then
-        cursorError = true
-        ns.KeepError("cursor nameplate: " .. tostring(err))
+    if not ok then
+        now.atCursor = false -- then the one over its head shows instead
+        if not cursorError then
+            cursorError = true
+            ns.KeepError("cursor nameplate: " .. tostring(err))
+        end
     end
     local changed = now.signature ~= hover.signature
     hover = now
@@ -756,8 +754,8 @@ function ns.Debug()
         ("unit under the mouse: %s (%s), type: %s, in the world: %s"):format(
             tostring(Bool(UnitExists, "mouseover")), okName and not IsSecret(name) and tostring(name) or "?",
             tostring(SafeClassify("mouseover")), tostring(MouseOverWorld())),
-        ("its nameplate exists: %s, hovering reveals it: %s"):format(
-            tostring(hover.plate ~= nil), tostring(hover.reveal == true)),
+        ("its nameplate exists: %s, hovering reveals it: %s, at the cursor: %s"):format(
+            tostring(hover.plate ~= nil), tostring(hover.reveal == true), tostring(hover.atCursor == true)),
         "mouse is over: " .. ns.DescribeMouseFocus(),
         "ForeverUI tooltip: " .. ns.DescribeTooltip(),
         "your target: " .. ns.DescribeTargetGlow(),
@@ -2220,7 +2218,12 @@ end
 local function RevealPlate(plate)
     if probing or hider:IsShown() then return end
     hiddenPlates[plate] = nil
-    UnhideFrame(rawget(plate, "UnitFrame"))
+    local frame = rawget(plate, "UnitFrame")
+    -- ForeverUI keeps the game's own invisible, even where it shows nothing itself.
+    if frame and hiddenAlpha[frame] ~= nil and rawget(plate, "foreverPlate") and ns.ForeverUINameplates() then
+        hiddenAlpha[frame] = 0
+    end
+    UnhideFrame(frame)
     UnhideFrame(rawget(plate, "foreverPlate"))
 end
 
@@ -2258,8 +2261,10 @@ end
 
 local function KeepSolid(plate)
     local fuiPlate = rawget(plate, "foreverPlate")
-    -- With ForeverUI's plate showing, the game's own is meant to stay invisible.
-    local frame = fuiPlate and Safe(fuiPlate.IsShown, fuiPlate) and fuiPlate or rawget(plate, "UnitFrame")
+    -- While ForeverUI draws the plates, the game's own is meant to stay invisible, even where ForeverUI
+    -- shows nothing (its Hide pets, say).
+    local frame = fuiPlate and Safe(fuiPlate.IsShown, fuiPlate) and fuiPlate
+        or not (fuiPlate and ns.ForeverUINameplates()) and rawget(plate, "UnitFrame") or nil
     if frame and Safe(frame.IsForbidden, frame) then frame = nil end
     if frame == solidFrames[plate] then return end
     ReleaseSolid(plate)
@@ -2280,7 +2285,7 @@ local function KeepSolid(plate)
 end
 
 -- ForeverUI hides some plates by its own rules (Only show my target, its lists, its plate limit).
--- Those rules don't apply to a nameplate that hovering or Always On shows, so while a plate is in
+-- Those rules don't apply to a nameplate that hovering, selecting or Always On shows, so while a plate is in
 -- forced, ForeverUI is told to show it.
 local forced = {} -- ForeverUI plate -> true
 local wrappedModule
@@ -2351,6 +2356,43 @@ end
 
 -- Decides whether a plate shows, and gives it the glow it should have, or takes it away. Never your own
 -- plate. Plates picked by /noh glow count as a group member's, with the preview's glow.
+-- A friendly unit whose nameplate the game has locked away from add-ons (dungeons and raids) while it's
+-- on: NOH can't hide it, so it stays over the unit's head.
+local function LockedFriend(unit, plate)
+    if not plate then plate = Safe(C_NamePlate.GetNamePlateForUnit, unit, true) end -- true: locked ones too
+    if plate and Safe(plate.IsForbidden, plate) == true then return true end
+    if plate or Bool(UnitIsFriend, "player", unit) ~= true then return false end
+    -- In case the game didn't name it: go by the settings.
+    local _, kind = IsInInstance()
+    if (kind ~= "party" and kind ~= "raid") or ReadCVar("nameplateShowAll") == "0" then return false end
+    local category = SafeClassify(unit)
+    for _, info in ipairs(HOVER_SETTINGS) do
+        if category and info[category] and ReadCVar(info.cvar) ~= "0" then return true end
+    end
+    return false
+end
+
+-- Whether the unit under the mouse gets its nameplate at the cursor (SPEC.md 1.1 and 2.1): only if none
+-- would be showing over its head without the hover. One that only shows because someone else in its group
+-- was hovered a moment ago doesn't count as showing. now is what ReadHover has found so far.
+function ns.BelongsAtCursor(now)
+    if not now.reveal or Bool(UnitIsUnit, "mouseover", "player") == true then return false end
+    local plate = now.plate
+    if LockedFriend("mouseover", plate) then return false end
+    if not plate then return true end
+    -- The selected unit's is always showing. Nor while NOH can't hide the one there (a probe is running).
+    if plate == Safe(C_NamePlate.GetNamePlateForUnit, "target") or not HidingPossible() then return false end
+    if HidingWanted() then
+        if next(now.groups) or IsTestUnit("mouseover") then return false end -- Always On shows it
+        local person = Bool(UnitIsPlayer, "mouseover") == true or Bool(UnitPlayerControlled, "mouseover") == true
+        if person and Bool(UnitIsFriend, "player", "mouseover") == true then return true end
+    end
+    if HiddenByType("mouseover") then return true end
+    -- NOH isn't hiding it. ForeverUI may be, by its own rules.
+    local fuiPlate = ns.ForeverUINameplates() and rawget(plate, "foreverPlate")
+    return fuiPlate and not forced[fuiPlate] and Safe(fuiPlate.IsShown, fuiPlate) == false or false
+end
+
 local function MarkPlate(plate, now)
     if not plate or Safe(plate.IsForbidden, plate) then return end
     local unit = plate == now.target and "target" or PlateUnit(plate)
@@ -2378,8 +2420,10 @@ local function MarkPlate(plate, now)
         end
     end
     local always = now.hiding and member
-    local hide = false
-    if now.canHide and not own and plate ~= now.target and not revealed and not always then
+    -- Shown at the cursor instead, so not here as well.
+    local atCursor = hover.atCursor and hover.plate == plate and now.canHide and not own and plate ~= now.target
+    local hide = atCursor
+    if not hide and now.canHide and not own and plate ~= now.target and not revealed and not always then
         local friendlyPerson = (isPlayer or Bool(UnitPlayerControlled, unit) == true)
             and Bool(UnitIsFriend, "player", unit) == true
         if now.active then
@@ -2388,7 +2432,9 @@ local function MarkPlate(plate, now)
             hide = BroughtOut(unit) -- stepping aside: only what the player's own settings wouldn't show
         end
     end
-    if not own then ForceForever(plate, (revealed or always) and true or false) end
+    -- The selected unit always shows its nameplate, whatever its type and whether that's ticked.
+    local selected = plate == now.target and now.active
+    if not own then ForceForever(plate, (revealed or always or selected) and not atCursor and true or false) end
     if hide then
         ReleaseSolid(plate)
         ReleaseSparkle(plate)
@@ -2531,12 +2577,16 @@ marker:RegisterEvent("NAME_PLATE_UNIT_REMOVED")
 marker:RegisterEvent("PLAYER_TARGET_CHANGED") -- so the glow follows the plate's new size at once
 marker:SetScript("OnEvent", function(_, event, unit)
     if event == "PLAYER_TARGET_CHANGED" then
-        if db then MarkPlates() end
+        if db then
+            ns.Refresh() -- selecting the hovered unit puts its nameplate back over its head
+            MarkPlates()
+        end
         return
     end
     local plate = db and Safe(C_NamePlate.GetNamePlateForUnit, unit)
     if not plate then return end
     if event == "NAME_PLATE_UNIT_ADDED" then
+        if hover.atCursor then ns.Refresh() end -- it may be the hovered unit's
         MarkPlate(plate, Situation())
     else
         if hover.plate == plate then hover = NO_HOVER end

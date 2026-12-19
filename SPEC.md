@@ -15,9 +15,9 @@ Core rules:
 - 1.1 A unit that is already showing a nameplate never gets a second one. If the one it has is faded, hovering brings it to full opacity (2.6); otherwise hovering does nothing for that unit.
 - 1.2 NOH draws what the game draws for a nameplate, in the game's fixed position above the unit. There is one exception: when a glow would overlap information on the nameplate, that content is shifted just enough to avoid the overlap.
 - 1.3 NOH works alongside ForeverUI and respects how it manages and draws nameplates.
-- 1.4 On the game's Options > Nameplates page, NOH concerns itself only with **Friendly Player Nameplates**, its sub-settings, and **Always Show Nameplates**. Every other setting there is left to whatever is drawing the nameplates, the game or ForeverUI, along with its results.
+- 1.4 On the game's Options > Nameplates page, NOH concerns itself only with **Friendly Player Nameplates**, its sub-settings, **Always Show Nameplates**, and the settings that turn nameplates on or off for the unit types in Reveal For. Every other setting there is left to whatever is drawing the nameplates, the game or ForeverUI, along with its results.
 - 1.5 NOH changes a game setting only when the player clicks something in NOH that says it will.
-- 1.6 NOH respects the player's choices. The game's settings, and ForeverUI's when its nameplates are on, decide what a nameplate looks like and which ones show without hovering. **Always On and Hide Others** is the one exception, and only as section 5 describes.
+- 1.6 NOH respects the player's choices. The game's settings, and ForeverUI's when its nameplates are on, decide what a nameplate looks like and which ones show without hovering. **Always On and Hide Others** is the one exception, and only as section 5 describes. Nameplates that are on in the game only because NOH turned them on stay hidden until hovered (2.10), so the player still sees what they chose.
 - 1.7 Everything works the same with and without ForeverUI.
 
 Words used below:
@@ -37,11 +37,13 @@ Words used below:
   - The unit isn't already showing a nameplate.
 - 2.2 The unit types are Friendly Players, Friendly Pets & Minions, Friendly NPCs, Neutral NPCs, Enemy Players, Enemy Pets & Minions and Enemy NPCs, all ticked by default.
 - 2.3 The modifier keys are Shift, Control and Alt, none ticked by default.
-- 2.4 A names-only nameplate, or one faint behind a wall, counts as already showing. One that Always On and Hide Others is hiding doesn't.
+- 2.4 A names-only nameplate, or one faint behind a wall, counts as already showing. One that NOH is hiding doesn't.
 - 2.5 The hover nameplate disappears when the mouse leaves the unit.
 - 2.6 A nameplate shown because of hovering is at 100% opacity, even if distance or a setting would fade it. The same goes for a faded nameplate that is already showing: it is at 100% while its unit is hovered, and fades again when the mouse leaves.
 - 2.7 Your own character never gets one.
-- 2.8 NOH always tries to draw the hover nameplate. If the game leaves it no way to, nothing shows.
+- 2.8 If the game has no nameplate for the unit, nothing shows. If it has one that is hidden, hovering shows it.
+- 2.9 Hovering needs the game's Always Show Nameplates on, and the game's nameplates on for each ticked unit type. While any of these is off, NOH says so on the settings page and the minimap button, and offers a Fix Conflicts button that turns on what's missing.
+- 2.10 NOH hides the nameplates that Fix Conflicts, or ticking Always On and Hide Others, brought out until they are hovered. Nameplates the player already had on keep showing as normal, and so do your target's and those of enemies that are fighting.
 
 ## 3. How the hover nameplate looks
 
@@ -64,7 +66,7 @@ Words used below:
 
 ## 5. Always On and Hide Others
 
-An option of Group Focus, off by default. It can't be ticked while no group is ticked.
+An option of Group Focus, off by default. It can't be ticked while no group is ticked. Unticking the last group unticks it too.
 
 ### 5a. While it's on
 
@@ -78,14 +80,14 @@ An option of Group Focus, off by default. It can't be ticked while no group is t
 ### 5b. The game settings
 
 - 5.7 It needs the game's Always Show Nameplates and Friendly Player Nameplates on. Ticking it turns on whichever is off.
-- 5.8 Unticking it turns Friendly Player Nameplates off, so the hidden ones don't all appear at once. It also turns Always Show Nameplates off, but only if NOH had turned it on.
+- 5.8 Unticking it leaves those game settings on. Members' nameplates go back to showing on hover, and the nameplates Fix Conflicts or this option brought out stay hidden until hovered (2.10). Friendly player nameplates the player already had on show as normal again.
 - 5.9 The game refuses these changes in combat, so the settings are unavailable in combat (8.7).
 - 5.10 While it's on and either setting is off, NOH shows a warning on the settings page and the minimap button, and offers a Fix Conflicts button that turns on what's missing.
 - 5.11 If either setting is switched off during play, a chat message says so once.
 
 ### 5c. While it's off
 
-- 5.12 No nameplates are hidden, there are no warnings, and the game's nameplates are left as the player set them. Members' nameplates show on hover as in section 4.
+- 5.12 Always On and Hide Others hides no nameplates and gives no warnings of its own. Members' nameplates show on hover as in section 4.
 
 ## 6. Glow
 
@@ -107,8 +109,10 @@ An option of Group Focus, off by default. It can't be ticked while no group is t
 
 - 8.1 NOH can be turned on or off by right-clicking the minimap button, with `/noh toggle`, `/noh on` or `/noh off`, or with a key binding.
 - 8.2 While it's off, it does nothing: no hover nameplates, glows or hidden nameplates, and ForeverUI's tooltips are back.
+  - Turning it off also puts back the game settings NOH had turned on, as they were. Turning it on again turns them back on. If the player changed one in the meantime, their choice stays.
+  - In combat the game refuses these changes, so they wait until combat ends, and what NOH was hiding stays hidden until then.
 - 8.3 Left-clicking the minimap button, or typing `/noh`, opens or closes the settings. Dragging the button moves it round the minimap.
-- 8.4 `/noh reset` puts every NOH setting back to its default.
+- 8.4 `/noh reset` puts every NOH setting back to its default, and puts back the game settings NOH had turned on.
 - 8.5 Every change on the settings page takes effect at once, without a reload.
 - 8.6 Pop Out moves the page into its own window, which can be moved and resized. Dock puts it back. The choice is remembered.
 - 8.7 NOH's settings are unavailable in combat, and become available again as soon as combat ends:

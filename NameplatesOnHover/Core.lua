@@ -144,7 +144,7 @@ ns.DEFAULTS = {
         friends = true,
     },
     -- Always On. true: nearby members of the ticked groups always have their nameplate, and other
-    -- friendly units' are hidden. false: members get NOH's plate on hover, like anyone else, and
+    -- friendly players' (and their pets') are hidden; NPCs and enemies are left alone. false: members get NOH's plate on hover, like anyone else, and
     -- game plates are left as the player has them.
     alwaysOn = false,
     -- Sparkles round the plates of a group's members, for groups with a sparkle colour.
@@ -291,6 +291,12 @@ function ns.ReportText()
                 end
             end
         end
+    end
+    local okScales, scales = pcall(ns.PlateScaleLines)
+    if okScales then
+        Add("")
+        Add("Plate scales:")
+        for _, line in ipairs(scales) do Add("  " .. line) end
     end
     return table.concat(lines, "\n")
 end
@@ -636,45 +642,92 @@ function ns.SparkleColors(unit, isMember)
     return #colors > 0 and colors or nil
 end
 
--- How visible a plate must be to count as shown. Faded ones still count (ForeverUI fades
+-- How visible a plate must be for a glow to go round it. Faded ones still count (ForeverUI fades
 -- non-targets to 60% and units out of range to 35%); one nearly invisible behind a wall doesn't.
 local SHOWN_ALPHA = 0.25
-
-local function IsVisibleFrame(frame)
-    if not frame or (frame.IsForbidden and frame:IsForbidden()) then return false end
-    local ok, visible, alpha = pcall(function() return frame:IsVisible(), frame:GetEffectiveAlpha() end)
-    return ok and visible and not IsSecret(alpha) and alpha >= SHOWN_ALPHA
-end
-
--- The game is set to draw friendly players as just their name. A name isn't a nameplate.
-local function GameNameOnly(unit)
-    local ok, value = pcall(GetCVar, "nameplateShowOnlyNameForFriendlyPlayerUnits")
-    return ok and value == "1" and Bool(UnitIsPlayer, unit) == true
-        and Bool(UnitIsFriend, "player", unit) == true
-end
 
 -- plate -> its glow, for the game plates NOH is marking (see "Glows on game plates" below).
 local sparkles = {}
 
--- The unit already has a nameplate on screen, ForeverUI's or the game's, so NOH's would be a
--- second one. This looks at the plates themselves rather than at anyone's settings, so it
--- follows the game's nameplate options and ForeverUI's rules (Only show my target, its name
--- lists, its plate limit) without having to know them.
+-- The frame is on screen, however faint. One NOH itself is keeping invisible (Always On) isn't. An
+-- alpha the game keeps secret counts as on screen.
+local function IsOnScreen(frame)
+    if ns.IsConcealed(frame) then return false end
+    local ok, visible, alpha = pcall(function() return frame:IsVisible(), frame:GetEffectiveAlpha() end)
+    if not ok or IsSecret(visible) or not visible then return false end
+    return IsSecret(alpha) or (type(alpha) == "number" and alpha > 0)
+end
+
+-- The frame, or something inside it, draws a picture or text right now.
+local function DrawsSomething(frame, depth)
+    if frame.IsForbidden and frame:IsForbidden() then return false end
+    if not IsOnScreen(frame) then return false end
+    local okRegions, regions = pcall(function() return { frame:GetRegions() } end)
+    for _, region in ipairs(okRegions and regions or {}) do
+        if ns.DrawnRegion(region) then return true end
+    end
+    if depth > 0 then
+        local okKids, kids = pcall(function() return { frame:GetChildren() } end)
+        for _, child in ipairs(okKids and kids or {}) do
+            if DrawsSomething(child, depth - 1) then return true end
+        end
+    end
+    return false
+end
+
+-- The game's own plate is showing a name or a health bar. (A friendly NPC's can be there for a
+-- quest widget alone, with neither: not a nameplate.)
+local function GamePlateDrawn(frame)
+    if not IsOnScreen(frame) then return false end
+    local container = rawget(frame, "HealthBarsContainer")
+    local bar = rawget(frame, "healthBar") or (container and rawget(container, "healthBar"))
+    local name = rawget(frame, "name")
+    if not bar and not name then return true end
+    return (bar and IsOnScreen(bar)) or (name and ns.DrawnRegion(name)) or false
+end
+
+-- Another add-on's plate, whatever it's called: either a child of the game's plate frame, or kept in
+-- one of its fields and anchored to it (some add-ons give theirs another parent).
+local OTHER_PLATE_DEPTH = 4
+local function OtherPlateDrawn(plate, gameFrame)
+    local okKids, kids = pcall(function() return { plate:GetChildren() } end)
+    for _, child in ipairs(okKids and kids or {}) do
+        if child ~= gameFrame and DrawsSomething(child, OTHER_PLATE_DEPTH) then return true end
+    end
+    local function AnchoredHere(frame)
+        for i = 1, frame:GetNumPoints() do
+            if select(2, frame:GetPoint(i)) == plate then return true end
+        end
+        return false
+    end
+    local okFields, found = pcall(function()
+        for _, value in pairs(plate) do
+            if type(value) == "table" and value ~= gameFrame and type(rawget(value, 0)) == "userdata"
+                    and value.GetChildren and value.GetNumPoints then
+                local ok, here = pcall(AnchoredHere, value)
+                if ok and here and DrawsSomething(value, OTHER_PLATE_DEPTH) then return true end
+            end
+        end
+        return false
+    end)
+    return okFields and found
+end
+
+-- The unit already has a nameplate drawn by the game or another add-on, so NOH never adds one (the
+-- user's rule): not even when theirs is only a name, or faint behind a wall. This looks at the
+-- plates themselves rather than at anyone's settings, so it follows the game's nameplate options
+-- and ForeverUI's rules (Only show my target, its name lists, its plate limit) without having to
+-- know them.
 local function HasShownPlate(unit)
     local ok, plate = pcall(C_NamePlate.GetNamePlateForUnit, unit)
     if not ok or not plate then return false end
     -- Friendly plates in dungeons and raids are locked away from add-ons, so they can't be
     -- looked at. The game only makes one to show it, so count it as shown.
     if plate.IsForbidden and plate:IsForbidden() then return true end
-    -- A glowing plate counts even when it's just a name: the glow already marks them.
     if sparkles[plate] then return true end
-    local fuiPlate = rawget(plate, "foreverPlate")
-    if IsVisibleFrame(fuiPlate) then
-        return not rawget(fuiPlate, "nameOnly")
-    end
     local frame = rawget(plate, "UnitFrame")
     if frame and frame.IsForbidden and frame:IsForbidden() then return true end
-    return IsVisibleFrame(frame) and not GameNameOnly(unit)
+    return (frame and GamePlateDrawn(frame)) or OtherPlateDrawn(plate, frame)
 end
 
 -- After the mouse leaves a unit frame (the target frame, its buffs, a raid frame), the game
@@ -1281,6 +1334,7 @@ end
 -- after the settings, once the game has taken the extra plates away.
 local PROBE_UNHIDE_DELAY = 0.3
 local keepShown, hiddenAlpha = {}, {}
+function ns.IsConcealed(frame) return hiddenAlpha[frame] ~= nil end -- for HasShownPlate
 local hookedAlpha = setmetatable({}, { __mode = "k" })
 local settingZero = false
 local hider = CreateFrame("Frame")
@@ -1735,7 +1789,20 @@ end
 
 -- What the sparkle goes round: ForeverUI's plate box (its name is inside it), or the game's name,
 -- auras, health bar, level box and cast bar together (ns.FitBounds, with a helper frame at the
--- plate's scale), or the plate's own frame if neither can be found.
+-- plate's scale), or just the name's text when there's no bar (friendly players as names only), or
+-- the plate's own frame if neither can be found. Also returns true when it's just the name.
+local function BoundsHelper(sparkle, region) -- at region's scale
+    local helper = sparkle.bounds
+    if not helper then
+        helper = CreateFrame("Frame", nil, UIParent)
+        sparkle.bounds = helper
+    end
+    local scale = Safe(region.GetEffectiveScale, region)
+    if type(scale) ~= "number" or IsSecret(scale) then scale = nil end
+    helper:SetScale(scale and scale > 0 and scale / UIParent:GetEffectiveScale() or 1)
+    return helper
+end
+
 local function SparkleRegion(plate, sparkle)
     local fuiPlate = rawget(plate, "foreverPlate")
     if fuiPlate and Safe(fuiPlate.IsShown, fuiPlate) then return fuiPlate end
@@ -1744,16 +1811,12 @@ local function SparkleRegion(plate, sparkle)
         local container = rawget(unitFrame, "HealthBarsContainer")
         local bar = rawget(unitFrame, "healthBar") or (container and rawget(container, "healthBar"))
         if bar and Safe(bar.IsShown, bar) then
-            local helper = sparkle.bounds
-            if not helper then
-                helper = CreateFrame("Frame", nil, UIParent)
-                sparkle.bounds = helper
-            end
-            local scale = Safe(bar.GetEffectiveScale, bar)
-            if type(scale) ~= "number" or IsSecret(scale) then scale = nil end
-            helper:SetScale(scale and scale > 0 and scale / UIParent:GetEffectiveScale() or 1)
-            return ns.FitBounds(helper, bar, rawget(unitFrame, "name"), LevelBox(unitFrame), GAME_LEVEL_GAP,
-                GameExtras(unitFrame))
+            return ns.FitBounds(BoundsHelper(sparkle, bar), bar, rawget(unitFrame, "name"), LevelBox(unitFrame),
+                GAME_LEVEL_GAP, GameExtras(unitFrame))
+        end
+        local name = rawget(unitFrame, "name")
+        if name and Bool(name.IsVisible, name) == true then
+            return ns.FitName(BoundsHelper(sparkle, name), name), true
         end
     end
     return plate
@@ -1796,13 +1859,14 @@ local function ShowSparkle(plate, colors, pad)
         sparkle = table.remove(spareSparkles)
         if not sparkle then
             sparkle = ns.NewSparkle(UIParent)
-            sparkle.density = "follow" -- the hover glow's spacing, as many sparks as fit (Card.lua)
             sparkle:SetFrameStrata("BACKGROUND")
         end
         sparkles[plate] = sparkle
     end
     local bar = PlateHealthBar(plate)
-    sparkle:Cover(SparkleRegion(plate, sparkle), colors, pad, bar)
+    local region, justName = SparkleRegion(plate, sparkle)
+    if justName then pad = nil end -- no selection border to clear, so your target's hugs the name too
+    sparkle:Cover(region, colors, pad, bar)
     sparkle.nohPad = pad -- for GlowPush
     LayerSparkle(sparkle, plate, bar)
     -- An isolating glow pushes a ForeverUI plate's cast bar and title out of its way. (The game's
@@ -1813,9 +1877,11 @@ local function ShowSparkle(plate, colors, pad)
     end
 end
 
--- Always On: the plates of friendly units (players, pets, NPCs) outside the ticked groups
--- are hidden, the way the probe hides them: the game's and ForeverUI's frames inside the plate are
--- kept at alpha 0. Enemies, your target and your own plate are left alone. A unit with a plate has
+-- Always On: the plates of friendly players outside the ticked groups, and of friendly players'
+-- pets and minions, are hidden, the way the probe hides them: the game's and ForeverUI's frames
+-- inside the plate are kept at alpha 0. That's what the game's Friendly Player Nameplates setting
+-- and the ones under it bring out, and Always On goes no further (the user's rule): friendly NPCs,
+-- enemies, your target and your own plate are left alone. A unit with a plate has
 -- no name over its head, so NOH draws the name in the plate's place.
 local hiddenPlates = {}             -- plate -> true while its unit is hidden
 local nameLabels, spareNames = {}, {} -- plate -> the name in its place
@@ -2006,7 +2072,8 @@ local function MarkPlate(plate, now)
             member = member or (db.relationships[info.key] and Member(info.key))
         end
     end
-    local hide = (now.hiding and not member)
+    local hide = (now.hiding and not member
+            and (Bool(UnitIsPlayer, unit) == true or Bool(UnitPlayerControlled, unit) == true))
         or (now.hidingStrays and Bool(UnitAffectingCombat, unit) ~= true)
     if hide and plate ~= now.target and plate ~= now.self
             and Bool(UnitIsFriend, "player", unit) == true then
@@ -2062,7 +2129,7 @@ end
 local function MarkPlates()
     PickTestPlates()
     local now, onScreen = Situation(), {}
-    ns.Card.NotePlateSizes(now.target)
+    ns.Card.NotePlateSizes()
     if not now.hiding and not now.hidingStrays then RevealAll() end
     for _, plate in ipairs(Safe(C_NamePlate.GetNamePlates) or {}) do
         onScreen[plate] = true

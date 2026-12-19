@@ -271,6 +271,15 @@ local function NextColor(self)
     return self.colors[self.colorTurn]
 end
 
+-- Every picture a glow draws is made here. The game normally loads a picture's file in the
+-- background the first time it's needed and draws nothing until it's ready, so a glow picked for the
+-- first time could take seconds to show. This asks for it to be loaded at once instead.
+function ns.GlowTexture(parent, sublevel)
+    local texture = parent:CreateTexture(nil, "OVERLAY", nil, sublevel or 0)
+    if texture.SetBlockingLoadsRequested then pcall(texture.SetBlockingLoadsRequested, texture, true) end
+    return texture
+end
+
 local PaintWave, LayoutWave, PixelSize, StartRings, LightRings, FinishRings, HideRings -- below
 
 -- Where a fireball is at t (a share of its run, plus its own offset) on a width x height box:
@@ -312,7 +321,7 @@ end
 
 -- A glow texture for a fireball, in its colour.
 local function NewFirePart(self, ball, sublevel)
-    local part = self:CreateTexture(nil, "OVERLAY", nil, sublevel)
+    local part = ns.GlowTexture(self, sublevel)
     part:SetTexture(FIRE_TEXTURE)
     part:SetBlendMode("ADD")
     if ball.color then part:SetVertexColor(ball.color[1], ball.color[2], ball.color[3]) end
@@ -417,7 +426,7 @@ local function FlamesUpdate(self, elapsed)
         local ember = self.embers[i]
         if i <= count then
             if not ember then
-                ember = self:CreateTexture(nil, "OVERLAY")
+                ember = ns.GlowTexture(self)
                 ember:SetTexture(FIRE_TEXTURE)
                 ember:SetBlendMode("ADD")
                 NewEmber(ember)
@@ -449,13 +458,12 @@ local function FlamesUpdate(self, elapsed)
     end
 end
 
--- Marching sparks keep the hover glow's spacing on every plate. The cursor plate's ring (density
--- "lead") has the look's usual count and notes the gap between its sparks, in screen pixels, for
--- each look; the rings round game plates (density "follow") take as many sparks as fit their own size at that gap, so a bigger plate gets more sparks of the
--- same size, not wider gaps. Until the first hover there's no gap to copy, and they keep the
--- usual count. The settings page's previews always keep it.
-local hoverSpacing = {}       -- look key -> px between sparks on the cursor plate
-local SPARK_MAX = 160         -- sparks a following ring may grow to
+-- Marching sparks (Stars, Dots) are equally far apart everywhere: the settings page's previews, the
+-- cursor plate, game plates, bare names. The gap is the one the look's full count has round a
+-- standard plate, so a ring takes as many as fit its own size: fewer round a name, more round a
+-- bigger plate. Measured in the ring's own units, like the sparks, so its scale doesn't matter.
+local SPARK_STANDARD_RING = 394 -- px round the preview's Blizzard plate (149 x 28), with SPARK_PAD
+local SPARK_MAX = 160         -- sparks a ring may grow to
 local SPARK_HYSTERESIS = 0.75 -- in colour sets: how far off the count must be before it changes
 
 -- Shows count sparks spread evenly round the ring, the colours (self.colors) taking turns; hides
@@ -464,7 +472,7 @@ local function LaySparks(self, count)
     local colors = self.colors or {}
     local n = math.max(1, #colors)
     for i = #self.sparks + 1, count do
-        local spark = self:CreateTexture(nil, "OVERLAY")
+        local spark = ns.GlowTexture(self)
         spark:SetBlendMode("ADD")
         spark.phase = math.random() * 2 * math.pi
         local style = self.style
@@ -489,28 +497,12 @@ local function LaySparks(self, count)
     end
 end
 
--- The ring's size in screen pixels round its edge, or nil.
-local function RingPerimeter(self, width, height)
-    local ok, scale = pcall(self.GetEffectiveScale, self)
-    scale = ok and PlainNumber(scale)
-    if not scale then return nil end
-    return 2 * (width + height) * scale
-end
-
 local function MatchSpacing(self, width, height)
-    local key = self.style and self.style.key
-    if not key or not self.density then return end
-    local perimeter = RingPerimeter(self, width, height)
-    if not perimeter or perimeter <= 0 then return end
+    local perimeter = 2 * (width + height)
+    if perimeter <= 0 or not self.style then return end
     local current = #self.active
-    if self.density == "lead" then
-        if current > 0 then hoverSpacing[key] = perimeter / current end
-        return
-    end
-    local spacing = hoverSpacing[key]
-    if not spacing or spacing <= 0 then return end
     local n = math.max(1, self.colors and #self.colors or 1)
-    local exact = perimeter / spacing
+    local exact = perimeter * (self.style.count or SPARK_COUNT) / SPARK_STANDARD_RING
     if current > 0 and math.abs(exact - current) < n * SPARK_HYSTERESIS then return end
     local want = math.min(SPARK_MAX, math.max(n, math.floor(exact + 0.5)))
     want = math.max(n, want - want % n)
@@ -523,18 +515,18 @@ local function RiderParts(self)
     local rider = { trail = {}, track = {} }
     -- The track in three pieces: fading in at the left end, solid, fading out at the right.
     for i = 1, 3 do
-        local piece = self:CreateTexture(nil, "OVERLAY", nil, 0)
+        local piece = ns.GlowTexture(self, 0)
         piece:SetTexture("Interface\\Buttons\\WHITE8X8")
         piece:SetBlendMode("ADD")
         rider.track[i] = piece
     end
     for k = 1, RIDER_TRAIL + 1 do
-        local part = self:CreateTexture(nil, "OVERLAY", nil, k == 1 and 2 or 1)
+        local part = ns.GlowTexture(self, k == 1 and 2 or 1)
         part:SetTexture(FIRE_TEXTURE)
         part:SetBlendMode("ADD")
         rider.trail[k] = part
     end
-    rider.core = self:CreateTexture(nil, "OVERLAY", nil, 3)
+    rider.core = ns.GlowTexture(self, 3)
     rider.core:SetTexture(FIRE_TEXTURE)
     rider.core:SetBlendMode("ADD")
     self.rider = rider
@@ -640,10 +632,10 @@ end
 -- One Sparkles star: a four-pointed star in its colour with a near-white glint at its heart, like
 -- a magic wand's sparkle.
 local function NewTwinkle(self)
-    local star = self:CreateTexture(nil, "OVERLAY", nil, 1)
+    local star = ns.GlowTexture(self, 1)
     star:SetTexture(SPARKLES_TEXTURE)
     star:SetBlendMode("ADD")
-    local glint = self:CreateTexture(nil, "OVERLAY", nil, 2)
+    local glint = ns.GlowTexture(self, 2)
     glint:SetTexture(SPARKLES_TEXTURE)
     glint:SetBlendMode("ADD")
     star:Hide()
@@ -866,7 +858,7 @@ local function NewRing(self)
     local ring = CreateFrame("Frame", nil, self)
     ring.strips = {}
     for i = 1, 4 do
-        local strip = ring:CreateTexture(nil, "OVERLAY")
+        local strip = ns.GlowTexture(ring)
         strip:SetTexture("Interface\\Buttons\\WHITE8X8")
         if strip.SetSnapToPixelGrid then
             strip:SetSnapToPixelGrid(true)
@@ -983,7 +975,7 @@ local function NewWave(self)
         local sideName, cornerA, cornerB, orientation, outsideFirst = unpack(side)
         -- From the outside in: the outer fade, the line, the inner fade.
         for part, kind in ipairs({ "out", "line", "in" }) do
-            local strip = wave:CreateTexture(nil, "OVERLAY")
+            local strip = ns.GlowTexture(wave)
             strip:SetTexture("Interface\\Buttons\\WHITE8X8")
             if strip.SetSnapToPixelGrid then
                 strip:SetSnapToPixelGrid(false)
@@ -1047,9 +1039,8 @@ local function SparkleCover(self, region, colors, pad, bar)
     end
     if changed then self.colors, self.colorTurn = { unpack(colors) }, 0 end
     wipe(self.activeWaves)
-    -- A ring that follows the hover glow's spacing keeps the count it has (SparkleUpdate sets it
-    -- from its size), unless the colours changed and it no longer shares out evenly.
-    if not ping and not fire and not flames and self.density == "follow" and #self.active > 0
+    -- The ring keeps the count it has (SparkleUpdate sets it from its size), unless the colours changed and it no longer shares out evenly.
+    if not ping and not fire and not flames and #self.active > 0
             and #self.active % n == 0 then
         count = #self.active
     end
@@ -1175,7 +1166,7 @@ function ns.NewSparkle(parent, fixedStyle)
     frame.balls, frame.activeBalls = {}, {}
     frame.embers = {}
     for i = 1, SPARK_COUNT do
-        local spark = frame:CreateTexture(nil, "OVERLAY")
+        local spark = ns.GlowTexture(frame)
         spark:SetBlendMode("ADD")
         spark.phase = math.random() * 2 * math.pi
         spark:Hide()
@@ -1189,7 +1180,6 @@ end
 
 local cursorSparkle = ns.NewSparkle(holder)
 cursorSparkle:SetFrameLevel(holder:GetFrameLevel() + 100) -- over everything on the plate
-cursorSparkle.density = "lead" -- its spacing is the one the game plates' rings copy (LaySparks)
 
 ---------------------------------------------------------------------------
 -- ForeverUI's look
@@ -1216,22 +1206,24 @@ local fuiPlate
 
 local function always() return true, "Nameplates on Hover" end
 
+-- The scale the game draws a plate at when it isn't shrinking it: what every cursor plate uses, so
+-- they're all one size. Never copy a live plate's scale: the game changes it from unit to unit and
+-- moment to moment (down to nameplateMinScale with distance, far smaller for the minor units it
+-- "simplifies", bigger for your target), and copying it made some hovered plates tiny.
+local function ScaleSetting(cvar)
+    local ok, value = pcall(GetCVar, cvar)
+    value = ok and PlainNumber(tonumber(value))
+    return value and value > 0 and value or 1
+end
+local function FullPlateScale() -- relative to UIParent
+    return ScaleSetting("nameplateGlobalScale") * ScaleSetting("nameplateMaxScale")
+end
+
 -- ForeverUI's plates over heads sit on the game's plate frames and take on their scale, so the
--- cursor one sits on a frame given that scale: the hovered unit's own plate's, else the last seen
--- (db.plateSizes.base, kept by NotePlateSizes).
+-- cursor one sits on a frame at the game's full plate scale.
 local fuiHolder = CreateFrame("Frame", nil, holder)
 fuiHolder:SetPoint("BOTTOM")
 fuiHolder:SetSize(1, 1)
-local function FitForeverUI(unit)
-    local ok, plate = pcall(C_NamePlate.GetNamePlateForUnit, unit)
-    local scale
-    if ok and plate and not (plate.IsForbidden and plate:IsForbidden()) then
-        local okScale, value = pcall(plate.GetEffectiveScale, plate)
-        scale = okScale and PlainNumber(value)
-    end
-    if not scale or scale <= 0 then scale = ns.db and ns.db.plateSizes and ns.db.plateSizes.base end
-    fuiHolder:SetScale(scale and scale / UIParent:GetEffectiveScale() or 1)
-end
 
 -- Draws the hovered unit with ForeverUI's own code. Its "who gets a plate" rules are about the
 -- plates over heads, so they are skipped for this one: you asked for it by hovering.
@@ -1244,7 +1236,7 @@ local function ShowForeverUI(unit)
         fuiPlate = plate
         plate:SetPoint("BOTTOM", fuiHolder, "BOTTOM")
     end
-    FitForeverUI(unit)
+    fuiHolder:SetScale(FullPlateScale())
     fuiPlate.unit = unit
     local original = module.ShouldShow
     module.ShouldShow = always
@@ -1459,6 +1451,20 @@ function ns.FitBounds(helper, bar, name, level, levelGap, extras)
     return helper
 end
 
+-- Names only: just the name's text. The name's own box won't do: it's as wide as the missing health
+-- bar, with the text centred in it. If the game won't measure the text, that box is used after all.
+-- helper must be at the name's scale.
+function ns.FitName(helper, name)
+    local width, height = Measure(name, "GetStringWidth"), Measure(name, "GetStringHeight")
+    if not (width and height and width > 0 and height > 0) then return name end
+    local box = Measure(name, "GetWidth")
+    if box and box > 0 then width = math.min(width, box) end -- a long name is cut off at its box
+    helper:ClearAllPoints()
+    helper:SetPoint("CENTER", name, "CENTER")
+    helper:SetSize(width, height)
+    return helper
+end
+
 -- Round the cursor plate's Blizzard look; in its scale, since it's a child of it. Its cast bar
 -- hangs 7 px under the bar, the spell's name 1 px under that.
 local cursorBounds = CreateFrame("Frame", nil, blizzard)
@@ -1504,11 +1510,14 @@ local function UpdateLevel(unit)
 end
 
 -- The size the game draws its own plates at, measured from real ones: the bar's width and height,
--- the name's font size, and the scale they're drawn at (the bar's effective scale). The game can
--- size friends, enemies, players and NPCs differently, so each kind keeps its own, in
--- db.plateSizes, so hovering matches even when no game plate is on screen.
+-- and the name's font size, all before scaling (the scale is FullPlateScale's). The game can size
+-- friends, enemies, players and NPCs differently, so each kind keeps its own, in db.plateSizes, so
+-- hovering matches even when no game plate is on screen.
 local SIZE_CHECK = 1 -- seconds between looks at the plates on screen
 local lastSizeCheck
+-- A plate drawn smaller than this share of full size is simplified, or still growing as it
+-- appears. Its sizes are rounded to too few pixels to go by, so it isn't measured.
+local SMALLEST_MEASURED = 0.7
 
 local function PlateKind(unit)
     return (ns.Bool(UnitIsFriend, "player", unit) == true and "friendly" or "other")
@@ -1521,61 +1530,68 @@ local function Positive(object, method)
     return value and value > 0 and value or nil
 end
 
--- One plate's size, or nil if it has no bar showing or the game won't say. A plate NOH has made
--- invisible (Always On) still has its size.
+-- One plate's size, or nil if it has no bar showing, is drawn tiny, or the game won't say. A plate
+-- NOH has made invisible (Always On) still has its size.
 local function MeasurePlate(plate)
     local frame = rawget(plate, "UnitFrame")
     if not frame or (frame.IsForbidden and frame:IsForbidden()) then return nil end
     local container = rawget(frame, "HealthBarsContainer")
     local bar = rawget(frame, "healthBar") or (container and rawget(container, "healthBar"))
     if not bar or ns.Bool(bar.IsShown, bar) ~= true then return nil end
-    local size = { scale = Positive(bar, "GetEffectiveScale"), width = Positive(bar, "GetWidth"),
-        height = Positive(bar, "GetHeight") }
-    if not (size.scale and size.width and size.height) then return nil end
+    local scale = Positive(bar, "GetEffectiveScale")
+    local size = { width = Positive(bar, "GetWidth"), height = Positive(bar, "GetHeight") }
+    if not (scale and size.width and size.height) then return nil end
+    if scale < SMALLEST_MEASURED * FullPlateScale() * UIParent:GetEffectiveScale() then return nil end
     local gameName = rawget(frame, "name")
     if gameName then
         local ok, _, fontSize = pcall(gameName.GetFont, gameName)
         fontSize = ok and PlainNumber(fontSize)
         local nameScale = Positive(gameName, "GetEffectiveScale")
         if fontSize and fontSize > 0 then
-            size.font = fontSize * (Positive(gameName, "GetTextScale") or 1) * (nameScale or size.scale) / size.scale
+            size.font = fontSize * (Positive(gameName, "GetTextScale") or 1) * (nameScale or scale) / scale
         end
     end
     return size
 end
 
--- Remembers the size of each kind of plate on screen: the biggest of its kind, since the game
--- draws minor units smaller. Your target's is drawn bigger, so it only counts while there is
--- nothing better. Called from Core.lua's check of the plates.
-local function NotePlateSizes(target)
+-- Remembers the size of each kind of plate on screen: the widest of its kind. Called from
+-- Core.lua's check of the plates.
+local function NotePlateSizes()
     local now = GetTime()
     if not ns.db or (lastSizeCheck and now - lastSizeCheck < SIZE_CHECK) then return end
     lastSizeCheck = now
     local sizes = type(ns.db.plateSizes) == "table" and ns.db.plateSizes or {}
     ns.db.plateSizes = sizes
+    sizes.base = nil -- the last plate's scale, kept until 2026-12-19
     local found = {}
     for _, plate in ipairs(C_NamePlate.GetNamePlates() or {}) do
         local frame = not (plate.IsForbidden and plate:IsForbidden()) and rawget(plate, "UnitFrame")
         local unit = frame and (rawget(plate, "namePlateUnitToken")
             or not (frame.IsForbidden and frame:IsForbidden()) and rawget(frame, "unit"))
-        if frame and (plate ~= target or not sizes.base) then
-            sizes.base = Positive(plate, "GetEffectiveScale") or sizes.base
-        end
         local size = unit and MeasurePlate(plate)
         if size then
             local kind = PlateKind(unit)
-            local best = found[kind]
-            size.target = plate == target or nil
-            if not best or (best.target and not size.target)
-                or (best.target == size.target and size.width * size.scale > best.width * best.scale) then
-                found[kind] = size
-            end
+            if not found[kind] or size.width > found[kind].width then found[kind] = size end
         end
     end
-    for kind, size in pairs(found) do
-        local saved = sizes[kind]
-        if not size.target or type(saved) ~= "table" or saved.target then sizes[kind] = size end
+    for kind, size in pairs(found) do sizes[kind] = size end
+end
+
+-- For Report a Problem: the scale cursor plates use, and each plate on screen's, as shares of the
+-- normal interface scale.
+function ns.PlateScaleLines()
+    local lines = { ("full %.2f (nameplateGlobalScale %s, nameplateMaxScale %s, nameplateMinScale %s)"):format(
+        FullPlateScale(), ScaleSetting("nameplateGlobalScale"), ScaleSetting("nameplateMaxScale"),
+        ScaleSetting("nameplateMinScale")) }
+    for _, plate in ipairs(C_NamePlate.GetNamePlates() or {}) do
+        local frame = not (plate.IsForbidden and plate:IsForbidden()) and rawget(plate, "UnitFrame")
+        local unit = frame and rawget(plate, "namePlateUnitToken")
+        local scale = Positive(plate, "GetEffectiveScale")
+        if unit and scale then
+            lines[#lines + 1] = ("%s %.2f"):format(PlateKind(unit), scale / UIParent:GetEffectiveScale())
+        end
     end
+    return lines
 end
 
 -- The size for this unit's plate: its own game plate's if it has one (invisible or not), else the
@@ -1597,11 +1613,11 @@ local function PlateSize(unit)
     end
 end
 
--- Sizes the cursor plate to match; the recorded sizes at normal scale if there's nothing to match.
+-- Sizes the cursor plate to match; the recorded sizes if there's nothing to match.
 local function FitToGame(unit)
     local size = PlateSize(unit) or {}
     local width, height = size.width or BAR_WIDTH, size.height or BAR_HEIGHT
-    blizzard:SetScale(size.scale and size.scale / UIParent:GetEffectiveScale() or 1)
+    blizzard:SetScale(FullPlateScale())
     health:SetSize(width, height)
     healthBg:SetSize(width + BAR_BG_WIDTH - BAR_WIDTH - BG_SHRINK, height + BAR_BG_HEIGHT - BAR_HEIGHT - BG_SHRINK)
     cast:SetWidth(width)
@@ -1749,7 +1765,7 @@ function ns.Card.ShowFor(unit)
         local region = ns.Card.style == "ForeverUI" and fuiPlate
             or (health:IsShown()
                 and ns.FitBounds(cursorBounds, health, name, levelFrame, LEVEL_GAP,
-                    castPush == 0 and CURSOR_EXTRAS or nil) or name)
+                    castPush == 0 and CURSOR_EXTRAS or nil) or ns.FitName(cursorBounds, name))
         local bar = ns.Card.style == "ForeverUI" and ns.ForeverHealthBar(fuiPlate)
             or (health:IsShown() and health or region)
         cursorSparkle:Cover(region, colors, nil, bar)
@@ -1799,6 +1815,8 @@ local function DrawnRegion(region)
     end
     return false
 end
+
+ns.DrawnRegion = DrawnRegion -- for HasShownPlate in Core.lua
 
 -- The lowest drawn bottom edge under frame (its regions and those of its visible children, a few
 -- levels down), in physical pixels; lowest so far passed in. Hidden children are skipped whole.

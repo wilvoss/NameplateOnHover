@@ -1251,6 +1251,7 @@ local function AddStylePicker()
         chip:SetScript("OnMouseUp", function(_, button)
             if button == "LeftButton" and GlowEnabled() and db.sparkleStyle ~= style.key then
                 db.sparkleStyle = style.key
+                ns.MarkPlates() -- glows on plates change at once
                 ns.Refresh()
                 RefreshPage()
             end
@@ -1376,6 +1377,7 @@ local function AddStylePicker()
         card:SetScript("OnMouseUp", function(_, button)
             if button == "LeftButton" and GlowEnabled() and db.sparkleStyle ~= style.key then
                 db.sparkleStyle = style.key
+                ns.MarkPlates() -- glows on plates change at once
                 ns.Refresh()
                 RefreshPage()
             end
@@ -1764,7 +1766,7 @@ function ns.CreateOptions()
     AddHeader("Group Focus", function()
         -- With Always On on, in the ForeverUI note's blue (but grey with the rest of the page).
         if db.alwaysOn and ns.AnyGroupTicked() then
-            local text = "Nearby members of the selected group will display their nameplates all of the time."
+            local text = "Nearby members of the selected groups will display their nameplates all of the time."
             return PageEnabled() and (BLUE_CODE .. text .. "|r") or text
         end
         return "Members of selected groups get a nameplate on hover, whatever their unit type."
@@ -1782,7 +1784,8 @@ function ns.CreateOptions()
         function() return db.alwaysOn end,
         function(on) db.alwaysOn = on end,
         nil, "Keeps nameplates on nearby members of the selected groups, and hides those of other "
-            .. "friendly players and NPCs. When off, group members get a nameplate on hover.",
+            .. "friendly players and their pets. NPCs and enemies aren't affected. When off, "
+            .. "group members get a nameplate on hover.",
         ns.AnyGroupTicked))
 
     StartPartnerBox()
@@ -1805,7 +1808,8 @@ function ns.CreateOptions()
 
     -- The look of the group sparkles: how fast they go round, and which style.
     StartBox()
-    local glowHeader = AddHeader("Group Nameplates Glow", "Groups that are enabled can also be highlighted via the glow animations. Each group gets blended in a unique way to the each animation.",
+    local glowHeader = AddHeader("Group Focus Glow", "Selected groups can also be highlighted with a glow. Each animation "
+        .. "blends the groups' colors in its own way.",
         GlowEnabled)
     -- The sparkle icon (the Groups rows' star cluster) in gold before the title, grey while the
     -- box is greyed out. The star art has empty space round each star, so the icon and title

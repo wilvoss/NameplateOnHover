@@ -1388,22 +1388,11 @@ local function BuildDate(build)
 end
 
 local function TesterStatus()
-    local lines = {}
     if ns.CHANNEL == "dev" then
-        lines[1] = "Build: v" .. ns.VERSION .. ", dev (straight from the source folder)"
-        lines[2] = "Updater: not used by dev builds."
-    else
-        lines[1] = "Build: v" .. ns.VERSION .. ", tester build from " .. BuildDate(ns.BUILD)
-        local updater = ns.UPDATER
-        if type(updater) == "table" then
-            lines[2] = ("Updater: %s (last checked %s)."):format(tostring(updater.result or "?"),
-                updater.checked and date("%Y-%m-%d %H:%M", updater.checked) or "?")
-        else
-            lines[2] = "Updater: hasn't run yet. Install it from your tester kit, then /reload."
-        end
+        return "Build: v" .. ns.VERSION .. ", dev (straight from the source folder)"
     end
-    lines[3] = "The updater checks every hour; a new build takes effect after /reload."
-    return table.concat(lines, "\n")
+    return "Build: v" .. ns.VERSION .. ", tester build from " .. BuildDate(ns.BUILD)
+        .. "\nTo update, run the newest tester kit you were sent, then type /reload."
 end
 
 -- What each button does, and the tooltip that says so. devOnly: only in dev builds (the source
@@ -1445,7 +1434,7 @@ local function AddTestersBox()
     AddHeader("Testers", "Only tester builds have this box. Thank you for trying NOH early.", always)
     local section = currentBox.frame
 
-    -- Which build this is, and what the updater last did.
+    -- Which build this is, and how to update it.
     local statusRow = AddRow(40)
     local status = Text(statusRow, "GameFontHighlightSmall", 0.8, 0.8, 0.8)
     status:SetPoint("TOPLEFT")
@@ -1797,7 +1786,7 @@ function ns.CreateOptions()
     end
     AddStylePicker()
 
-    -- Tester and dev builds only: build and updater status, diagnostics, a problem report and
+    -- Tester and dev builds only: build status, diagnostics, a problem report and
     -- experimental features.
     if ns.IsTesterBuild() then AddTestersBox() end
 

@@ -1,4 +1,0 @@
-{
-  "accountId": "<your Cloudflare account ID>",
-  "workerUrl": "https://noh-updates.<your workers.dev subdomain>.workers.dev"
-}

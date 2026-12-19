@@ -181,7 +181,7 @@ local getMetadata = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
 ns.VERSION = (getMetadata and getMetadata(ADDON_NAME, "Version")) or "?"
 
 ---------------------------------------------------------------------------
--- Tester builds (Channel.lua, UpdaterStatus.lua)
+-- Tester builds (Channel.lua)
 ---------------------------------------------------------------------------
 
 -- Tester and dev builds show the Testers box on the settings page; the CurseForge zip doesn't.
@@ -251,14 +251,6 @@ function ns.ReportText()
     end
     Add("Nameplates on Hover v" .. ns.VERSION .. " (" .. ns.CHANNEL
         .. (ns.BUILD and (" build " .. ns.BUILD) or "") .. ")")
-    local updater = ns.UPDATER
-    if type(updater) == "table" then
-        Add(("Updater: %s, checked %s, installed build %s, latest %s"):format(
-            tostring(updater.result), updater.checked and date("%Y-%m-%d %H:%M", updater.checked) or "?",
-            tostring(updater.installed), tostring(updater.latest)))
-    else
-        Add("Updater: none has run")
-    end
     local okBuild, gameVersion, gameBuild, _, interface = pcall(GetBuildInfo)
     if okBuild then
         Add(("Game: %s (%s), interface %s, %s"):format(tostring(gameVersion), tostring(gameBuild),

@@ -1,23 +1,17 @@
 {
   "name": "noh-tester",
   "private": true,
-  "description": "Builds Nameplates on Hover zips, and runs the auto-updating tester channel on Cloudflare.",
+  "description": "Builds Nameplates on Hover zips: the CurseForge release and the tester kits.",
   "type": "module",
   "scripts": {
     "check": "node scripts/build.mjs check",
     "build:release": "node scripts/build.mjs release",
-    "build:tester": "node scripts/build.mjs tester",
-    "publish:tester": "node scripts/publish.mjs",
-    "deploy:worker": "node scripts/wrangler.mjs deploy",
-    "tester:add": "node scripts/testers.mjs add",
-    "tester:remove": "node scripts/testers.mjs remove",
-    "tester:list": "node scripts/testers.mjs list",
-    "tester:kit": "node scripts/testers.mjs kit",
-    "logs": "node scripts/wrangler.mjs tail noh-updates --format pretty"
+    "kit": "node scripts/kit.mjs",
+    "kit:version": "node scripts/kit.mjs version",
+    "dev": "node scripts/kit.mjs dev"
   },
   "devDependencies": {
     "fflate": "^0.8.2",
-    "luaparse": "^0.3.1",
-    "wrangler": "^4.176.0"
+    "luaparse": "^0.3.1"
   }
 }

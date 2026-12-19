@@ -1,41 +1,16 @@
 local ADDON_NAME, ns = ...
 
--- The plate drawn next to the cursor for the hovered unit, in one of two looks:
+-- The glows round group members' nameplates, measuring the plates they go round, and the sample plates
+-- on the settings page. (NOH draws no nameplates in the world; see Core.lua.)
 --
---   * ForeverUI's, when its Nameplates module is on. ForeverUI's own Build and Update draw it,
---     so it matches your ForeverUI plates and settings exactly. If that ever fails (say a
---     ForeverUI update changes them), the Blizzard look is used instead.
---   * Blizzard's otherwise, following the game's nameplate settings (size, class colours,
---     names only for friendly players).
---
--- Health, names and casts can be "secret" on Forever: they may be handed straight to a widget
--- (a status bar fills from one, a font string shows one) but not compared or calculated with.
--- So every value goes to its widget inside a pcall and is only calculated with when plain.
+-- Sizes and names can be "secret" on Forever: they may be handed straight to a widget but not compared
+-- or calculated with. So every value goes to its widget inside a pcall and is only calculated with when
+-- plain.
 
 local IsSecret = ns.IsSecret
 
--- Holds whichever plate is showing and follows the cursor.
-local holder = CreateFrame("Frame", "NameplatesOnHoverCard", UIParent)
-holder:SetFrameStrata("TOOLTIP")
-holder:SetSize(1, 1)
-holder:EnableMouse(false)
-holder:Hide()
-
-local cursorGap = 22
-holder:SetScript("OnUpdate", function(self)
-    local x, y = GetCursorPosition()
-    local scale = UIParent:GetEffectiveScale()
-    self:ClearAllPoints()
-    self:SetPoint("BOTTOM", UIParent, "BOTTOMLEFT", x / scale, y / scale + cursorGap)
-end)
-
 local function PlainNumber(value)
     if type(value) == "number" and not IsSecret(value) then return value end
-end
-
--- A plain nil, asked without comparing (comparing a secret throws).
-local function Missing(value)
-    return not IsSecret(value) and value == nil
 end
 
 local function SetText(fontString, value)
@@ -57,29 +32,11 @@ local function ClassColor(unit)
     if color then return color.r, color.g, color.b end
 end
 
--- A player of the other faction gets their name coloured by threat, in both looks, but only
--- when their health bar is in their class colour: then the bar no longer says friend or foe,
--- so the name does. Red while they're flagged for PvP or you can attack them; otherwise the
--- yellow the game's own nameplates give their names (the unit's selection colour, the same
--- one the Blizzard look's health bar uses). Everyone else keeps the look's own colour.
-local THREAT_COLOR = { 1, 0.25, 0.25 } -- the same red as the other-faction label
-local SAFE_COLOR = { 1, 1, 0 }         -- the game's yellow, if the selection colour fails
-
-local function ColorName(fontString, unit, classColoredBar)
-    if classColoredBar and ns.OtherFaction(unit) then
-        if ns.IsPvPThreat(unit) then
-            fontString:SetTextColor(THREAT_COLOR[1], THREAT_COLOR[2], THREAT_COLOR[3])
-        elseif not pcall(function() fontString:SetTextColor(UnitSelectionColor(unit, true)) end) then
-            fontString:SetTextColor(SAFE_COLOR[1], SAFE_COLOR[2], SAFE_COLOR[3])
-        end
-    end
-end
-
 ---------------------------------------------------------------------------
 -- Glow: sparks circling a plate's edge, or ping waves growing out from it, in the groups' colours
 ---------------------------------------------------------------------------
 
--- The glow round a plate, in one of several looks. Used on the cursor plate here, on the game's
+-- The glow round a plate, in one of several looks. Used on the game's and ForeverUI's
 -- plates (Core.lua) and in the previews on the settings page. ns.SparkleColors picks the colours,
 -- one for each group the unit is in with its sparkle on, and every look shares them out equally.
 -- The look (db.sparkleStyle), speed (db.sparkleSpeed) and intensity (db.sparkleIntensity) are chosen in the settings page's Glow box.
@@ -90,6 +47,7 @@ end
 local SPARK_COUNT = 40     -- sparks in the ring (as many as four rings of ten had)
 local SPARK_ALPHA = 0.9
 local SPARK_PAD = 5        -- px outside the covered region
+ns.SPARK_PAD = SPARK_PAD
 ns.SPARK_TARGET_PAD = 10  -- px outside your target's game plate, clear of its selection border
 local PING_WAVES = 8      -- waves at a time, however many colours; each new wave takes the next colour
 local PING_DISTANCE = 24   -- px a wave grows outwards before it has faded away
@@ -464,6 +422,7 @@ end
 -- bigger plate. Measured in the ring's own units, like the sparks, so its scale doesn't matter.
 local SPARK_STANDARD_RING = 394 -- px round the preview's Blizzard plate (149 x 28), with SPARK_PAD
 local SPARK_MAX = 160         -- sparks a ring may grow to
+local SPARK_GLIDE = 10        -- per second: how fast sparks spread out or close up when the count changes
 local SPARK_HYSTERESIS = 0.75 -- in colour sets: how far off the count must be before it changes
 
 -- Shows count sparks spread evenly round the ring, the colours (self.colors) taking turns; hides
@@ -489,6 +448,7 @@ local function LaySparks(self, count)
             local color = colors[(i - 1) % n + 1]
             spark.offset = (i - 1) / count
             spark:SetVertexColor(color[1], color[2], color[3])
+            if not spark:IsShown() then spark.at, spark.fade = nil, 0 end -- joins in place, fading in
             spark:Show()
             self.active[#self.active + 1] = spark
         else
@@ -775,13 +735,19 @@ local function SparkleUpdate(self, elapsed)
     width, height = ok and PlainNumber(width), ok and PlainNumber(height)
     if not width or not height then return end
     MatchSpacing(self, width, height)
+    -- When the count changes (the ring grew or shrank), the sparks glide to their new places and new
+    -- ones fade in, rather than the whole ring jumping. A ring that has just appeared starts in place.
+    local step = self.settled and 1 - math.exp(-SPARK_GLIDE * elapsed) or 1
+    self.settled = true
     for _, spark in ipairs(self.active) do
-        local x, y = PlaceOnEdge(width, height, spark.offset + self.lap)
+        spark.at = spark.at and spark.at + (spark.offset - spark.at) * step or spark.offset
+        spark.fade = (spark.fade or 1) + (1 - (spark.fade or 1)) * step
+        local x, y = PlaceOnEdge(width, height, spark.at + self.lap)
         spark:SetPoint("CENTER", self, "BOTTOMLEFT", x, y)
         if self.style.steady then
-            spark:SetAlpha(SPARK_ALPHA)
+            spark:SetAlpha(SPARK_ALPHA * spark.fade)
         else
-            spark:SetAlpha(SPARK_ALPHA * (0.55 + 0.45 * math.sin(self.clock * 5 + spark.phase)))
+            spark:SetAlpha(SPARK_ALPHA * spark.fade * (0.55 + 0.45 * math.sin(self.clock * 5 + spark.phase)))
         end
     end
 end
@@ -1019,6 +985,7 @@ end
 -- PING_WAVES waves, each taking the next colour as it starts. pad: px outside region (SPARK_PAD unless given).
 local function SparkleCover(self, region, colors, pad, bar)
     pad = pad or SPARK_PAD
+    if not self:IsShown() then self.settled = false end -- see SparkleUpdate
     ApplyStyle(self)
     -- Flames hang under the health bar alone (bar), not the name, level, auras or cast bar.
     if self.style.flames then region, pad = bar or region, 0 end
@@ -1103,6 +1070,23 @@ function ns.ForeverHealthBar(fuiPlate)
     return fuiPlate
 end
 
+-- How far ForeverUI's target arrows (its "Arrows either side of my target") stick out past each side
+-- of its plate, in the plate's units; 0 with them off. It shows them on every plate, at alpha 0 on
+-- all but your target's, so ask only about your target's plate.
+local ARROW_GAP = 2 -- px between the health bar and an arrow, as ForeverUI places them
+function ns.ForeverArrowReach(fuiPlate)
+    local arrows = rawget(fuiPlate, "fuiArrows")
+    local arrow, bar = type(arrows) == "table" and arrows[1], rawget(fuiPlate, "health")
+    if not arrow or not bar then return 0 end
+    local ok, reach = pcall(function()
+        if not arrow:IsShown() then return 0 end
+        -- They hang off the bar, which sits a little inside the plate.
+        return arrow:GetWidth() + ARROW_GAP - (fuiPlate:GetWidth() - bar:GetWidth()) / 2
+    end)
+    reach = ok and PlainNumber(reach)
+    return reach and math.max(0, reach) or 0
+end
+
 -- How far past the covered region a look draws at most, in px (with the usual pad): the ping's
 -- waves at their furthest, or half the biggest spark. designed: at the look's default Intensity
 -- (3, the look as designed) rather than its current one; the settings page sizes its previews by
@@ -1178,9 +1162,6 @@ function ns.NewSparkle(parent, fixedStyle)
     return frame
 end
 
-local cursorSparkle = ns.NewSparkle(holder)
-cursorSparkle:SetFrameLevel(holder:GetFrameLevel() + 100) -- over everything on the plate
-
 ---------------------------------------------------------------------------
 -- ForeverUI's look
 ---------------------------------------------------------------------------
@@ -1199,17 +1180,11 @@ local function ForeverUINameplates()
     end
 end
 
+ns.ForeverUINameplates = ForeverUINameplates -- Core.lua reveals the plates ForeverUI's rules hide
+
 -- Whether ForeverUI's nameplates are running (the settings page watches it for its previews).
 function ns.ForeverUIPlatesOn() return ForeverUINameplates() ~= nil end
 
-local fuiPlate
-
-local function always() return true, "Nameplates on Hover" end
-
--- The scale the game draws a plate at when it isn't shrinking it: what every cursor plate uses, so
--- they're all one size. Never copy a live plate's scale: the game changes it from unit to unit and
--- moment to moment (down to nameplateMinScale with distance, far smaller for the minor units it
--- "simplifies", bigger for your target), and copying it made some hovered plates tiny.
 local function ScaleSetting(cvar)
     local ok, value = pcall(GetCVar, cvar)
     value = ok and PlainNumber(tonumber(value))
@@ -1219,59 +1194,17 @@ local function FullPlateScale() -- relative to UIParent
     return ScaleSetting("nameplateGlobalScale") * ScaleSetting("nameplateMaxScale")
 end
 
--- ForeverUI's plates over heads sit on the game's plate frames and take on their scale, so the
--- cursor one sits on a frame at the game's full plate scale.
-local fuiHolder = CreateFrame("Frame", nil, holder)
-fuiHolder:SetPoint("BOTTOM")
-fuiHolder:SetSize(1, 1)
-
--- Draws the hovered unit with ForeverUI's own code. Its "who gets a plate" rules are about the
--- plates over heads, so they are skipped for this one: you asked for it by hovering.
-local function ShowForeverUI(unit)
-    local module = ForeverUINameplates()
-    if not module then return false end
-    if not fuiPlate then
-        local ok, plate = pcall(module.Build, fuiHolder)
-        if not ok or not plate then return false end
-        fuiPlate = plate
-        plate:SetPoint("BOTTOM", fuiHolder, "BOTTOM")
-    end
-    fuiHolder:SetScale(FullPlateScale())
-    fuiPlate.unit = unit
-    local original = module.ShouldShow
-    module.ShouldShow = always
-    local ok, shown = pcall(module.Update, fuiPlate)
-    module.ShouldShow = original
-    if not ok or not shown then
-        fuiPlate:Hide()
-        return false
-    end
-    fuiPlate:SetAlpha(1) -- not faded like a plate that isn't your target
-    -- ForeverUI's Reason gives no colour key when it paints the bar in the class colour. A
-    -- "names only" plate has no bar, so its name keeps ForeverUI's colour.
-    local fuiName = rawget(fuiPlate, "name")
-    if fuiName and type(module.Reason) == "function" and not rawget(fuiPlate, "nameOnly") then
-        local okReason, key, fallback = pcall(module.Reason, unit)
-        ColorName(fuiName, unit, okReason and key == nil and not Missing(fallback))
-    end
-    fuiPlate:Show()
-    return true
-end
-
 ---------------------------------------------------------------------------
 -- Blizzard's look
 ---------------------------------------------------------------------------
 
--- Built from a recording of the game's own nameplate on this client (/noh dumpplate): the same
--- art (atlases), fonts and proportions, at the size the game's plates are drawn at right now.
--- The plate is never your target here (that one keeps its own plate), so no yellow selection
--- border.
+-- Sizes and art from a recording of the game's own nameplate on this client (/noh dumpplate), for the
+-- sample plates and as fallbacks when a plate can't be measured.
 
 local BAR_WIDTH, BAR_HEIGHT = 124.43, 10.24
 local BAR_BG_WIDTH, BAR_BG_HEIGHT = 132.26, 19.27
 local LEVEL_WIDTH, LEVEL_HEIGHT = 22.28, 15.06
 local LEVEL_GAP = 2 -- between the bar and the level box (the recording had 7)
-local CAST_HEIGHT = 4.82
 local FRIENDLY_PLAYER_COLOR = { 0.667, 0.667, 1 } -- the game's colour for friendly players
 
 local function Font(fontString, objectName, fallback)
@@ -1285,72 +1218,10 @@ local function Art(texture, atlas, r, g, b, a)
     end
 end
 
-local blizzard = CreateFrame("Frame", nil, holder)
-blizzard:SetPoint("BOTTOM", holder, "BOTTOM")
-blizzard:Hide()
-
--- Name, centred above the bar.
-local name = blizzard:CreateFontString(nil, "OVERLAY")
-Font(name, "SystemFont_NamePlate_Outlined", "GameFontNormalSmall")
-name:SetPoint("TOP", 0, 0)
-name:SetJustifyH("CENTER")
-name:SetWordWrap(false)
-
--- Health bar, on its background frame.
-local health = CreateFrame("StatusBar", nil, blizzard)
-health:SetSize(BAR_WIDTH, BAR_HEIGHT)
-health:SetPoint("TOP", name, "BOTTOM", 0, -6)
-if not pcall(health.SetStatusBarTexture, health, "UI-HUD-CoolDownManager-Bar") then
-    health:SetStatusBarTexture("Interface\\TargetingFrame\\UI-StatusBar")
-end
-local barTexture = health:GetStatusBarTexture()
-if barTexture and barTexture.SetAtlas then pcall(barTexture.SetAtlas, barTexture, "UI-HUD-CoolDownManager-Bar") end
 -- The background's built-in inner shadow read too strong, too big and too deep at full size
 -- and strength, so it's drawn smaller and fainter than the recording.
 local BG_SHRINK = 4    -- px off its width and height
 local BG_ALPHA = 0.55
-local healthBg = health:CreateTexture(nil, "BACKGROUND")
-healthBg:SetSize(BAR_BG_WIDTH - BG_SHRINK, BAR_BG_HEIGHT - BG_SHRINK)
-healthBg:SetPoint("CENTER")
-Art(healthBg, "UI-HUD-CoolDownManager-Bar-BG", 0, 0, 0, 0.8)
-healthBg:SetAlpha(BG_ALPHA)
-
--- Level, in its small box to the right of the bar.
-local levelFrame = CreateFrame("Frame", nil, blizzard)
-levelFrame:SetSize(LEVEL_WIDTH, LEVEL_HEIGHT)
-levelFrame:SetPoint("LEFT", health, "RIGHT", LEVEL_GAP, 0)
-local levelIcon = levelFrame:CreateTexture(nil, "BACKGROUND")
-levelIcon:SetAllPoints()
-Art(levelIcon, "UI-HUD-Nameplates-LevelIndicator", 0, 0, 0, 0.8)
-local levelText = levelFrame:CreateFontString(nil, "OVERLAY")
-Font(levelText, "SystemFont_NamePlateLevel", "GameFontNormalSmall")
-levelText:SetPoint("CENTER")
-levelText:SetTextColor(1, 0.82, 0) -- the game writes it in gold
-local levelSkull = levelFrame:CreateTexture(nil, "OVERLAY")
-levelSkull:SetSize(12.65, 12.65)
-levelSkull:SetPoint("CENTER")
-Art(levelSkull, "UI-HUD-Nameplates-LevelIndicator-Skull", 1, 0, 0, 1)
-levelSkull:Hide()
-
--- Cast bar under the health bar, the spell's name under that.
-local cast = CreateFrame("StatusBar", nil, blizzard)
-cast:SetSize(BAR_WIDTH, CAST_HEIGHT)
-cast:SetPoint("TOP", health, "BOTTOM", 0, -7)
-local castPush = 0 -- px the cast bar sits further down, clear of an isolating glow
-if not pcall(cast.SetStatusBarTexture, cast, "UI-CastingBar-Full-Standard") then
-    cast:SetStatusBarTexture("Interface\\TargetingFrame\\UI-StatusBar")
-    cast:SetStatusBarColor(1, 0.7, 0)
-end
-local castTexture = cast:GetStatusBarTexture()
-if castTexture and castTexture.SetAtlas then pcall(castTexture.SetAtlas, castTexture, "UI-CastingBar-Full-Standard") end
-local castBg = cast:CreateTexture(nil, "BACKGROUND")
-castBg:SetAllPoints()
-Art(castBg, "UI-CastingBar-Background", 0, 0, 0, 0.8)
-cast.text = cast:CreateFontString(nil, "OVERLAY")
-Font(cast.text, "SystemFont_NamePlateCastBar", "GameFontHighlightSmall")
-cast.text:SetPoint("TOP", cast, "BOTTOM", 0, -1)
-cast:Hide()
-
 -- The sparkle goes round the whole of a Blizzard-style plate: its name, health bar and level box,
 -- and whatever else is showing above or below them (auras, cast bar, the spell's name). They
 -- aren't one frame, so helper (a plain frame) is sized and placed round them, measured in the
@@ -1465,60 +1336,6 @@ function ns.FitName(helper, name)
     return helper
 end
 
--- Round the cursor plate's Blizzard look; in its scale, since it's a child of it. Its cast bar
--- hangs 7 px under the bar, the spell's name 1 px under that.
-local cursorBounds = CreateFrame("Frame", nil, blizzard)
-local CURSOR_EXTRAS = { below = { { cast, 7 }, { cast.text, 1 } } }
-
-local function UpdateCast(unit)
-    local reverse = false
-    local ok, spell, _, _, startMS, endMS = pcall(UnitCastingInfo, unit)
-    if not ok or Missing(spell) then
-        reverse = true
-        ok, spell, _, _, startMS, endMS = pcall(UnitChannelInfo, unit)
-    end
-    local start, finish = PlainNumber(startMS), PlainNumber(endMS)
-    if not ok or IsSecret(spell) or spell == nil or not start or not finish or finish <= start then
-        -- No cast, or one the game keeps secret (we can't time it): no cast bar.
-        cast:Hide()
-        return
-    end
-    local now = GetTime() * 1000
-    cast:SetMinMaxValues(start, finish)
-    cast:SetValue(reverse and (finish - (now - start)) or now)
-    SetText(cast.text, spell)
-    cast:Show()
-end
-
--- The level box: shown when the unit's level differs from yours (as the game does), with a
--- skull for "??".
-local function UpdateLevel(unit)
-    local okLevel, level = pcall(UnitLevel, unit)
-    local okMine, mine = pcall(UnitLevel, "player")
-    level, mine = okLevel and PlainNumber(level), okMine and PlainNumber(mine)
-    if not level then
-        levelFrame:Hide()
-    elseif level <= 0 then
-        levelText:SetText("")
-        levelSkull:Show()
-        levelFrame:Show()
-    else
-        levelSkull:Hide()
-        levelText:SetText(level)
-        levelFrame:SetShown(level ~= mine)
-    end
-end
-
--- The size the game draws its own plates at, measured from real ones: the bar's width and height,
--- and the name's font size, all before scaling (the scale is FullPlateScale's). The game can size
--- friends, enemies, players and NPCs differently, so each kind keeps its own, in db.plateSizes, so
--- hovering matches even when no game plate is on screen.
-local SIZE_CHECK = 1 -- seconds between looks at the plates on screen
-local lastSizeCheck
--- A plate drawn smaller than this share of full size is simplified, or still growing as it
--- appears. Its sizes are rounded to too few pixels to go by, so it isn't measured.
-local SMALLEST_MEASURED = 0.7
-
 local function PlateKind(unit)
     return (ns.Bool(UnitIsFriend, "player", unit) == true and "friendly" or "other")
         .. (ns.Bool(UnitIsPlayer, unit) == true and "Player" or "NPC")
@@ -1530,54 +1347,7 @@ local function Positive(object, method)
     return value and value > 0 and value or nil
 end
 
--- One plate's size, or nil if it has no bar showing, is drawn tiny, or the game won't say. A plate
--- NOH has made invisible (Always On) still has its size.
-local function MeasurePlate(plate)
-    local frame = rawget(plate, "UnitFrame")
-    if not frame or (frame.IsForbidden and frame:IsForbidden()) then return nil end
-    local container = rawget(frame, "HealthBarsContainer")
-    local bar = rawget(frame, "healthBar") or (container and rawget(container, "healthBar"))
-    if not bar or ns.Bool(bar.IsShown, bar) ~= true then return nil end
-    local scale = Positive(bar, "GetEffectiveScale")
-    local size = { width = Positive(bar, "GetWidth"), height = Positive(bar, "GetHeight") }
-    if not (scale and size.width and size.height) then return nil end
-    if scale < SMALLEST_MEASURED * FullPlateScale() * UIParent:GetEffectiveScale() then return nil end
-    local gameName = rawget(frame, "name")
-    if gameName then
-        local ok, _, fontSize = pcall(gameName.GetFont, gameName)
-        fontSize = ok and PlainNumber(fontSize)
-        local nameScale = Positive(gameName, "GetEffectiveScale")
-        if fontSize and fontSize > 0 then
-            size.font = fontSize * (Positive(gameName, "GetTextScale") or 1) * (nameScale or scale) / scale
-        end
-    end
-    return size
-end
-
--- Remembers the size of each kind of plate on screen: the widest of its kind. Called from
--- Core.lua's check of the plates.
-local function NotePlateSizes()
-    local now = GetTime()
-    if not ns.db or (lastSizeCheck and now - lastSizeCheck < SIZE_CHECK) then return end
-    lastSizeCheck = now
-    local sizes = type(ns.db.plateSizes) == "table" and ns.db.plateSizes or {}
-    ns.db.plateSizes = sizes
-    sizes.base = nil -- the last plate's scale, kept until 2026-12-19
-    local found = {}
-    for _, plate in ipairs(C_NamePlate.GetNamePlates() or {}) do
-        local frame = not (plate.IsForbidden and plate:IsForbidden()) and rawget(plate, "UnitFrame")
-        local unit = frame and (rawget(plate, "namePlateUnitToken")
-            or not (frame.IsForbidden and frame:IsForbidden()) and rawget(frame, "unit"))
-        local size = unit and MeasurePlate(plate)
-        if size then
-            local kind = PlateKind(unit)
-            if not found[kind] or size.width > found[kind].width then found[kind] = size end
-        end
-    end
-    for kind, size in pairs(found) do sizes[kind] = size end
-end
-
--- For Report a Problem: the scale cursor plates use, and each plate on screen's, as shares of the
+-- For Report a Problem: the game's full plate scale, and each plate on screen's, as shares of the
 -- normal interface scale.
 function ns.PlateScaleLines()
     local lines = { ("full %.2f (nameplateGlobalScale %s, nameplateMaxScale %s, nameplateMinScale %s)"):format(
@@ -1592,357 +1362,6 @@ function ns.PlateScaleLines()
         end
     end
     return lines
-end
-
--- The size for this unit's plate: its own game plate's if it has one (invisible or not), else the
--- last seen of its kind, else of the nearest kind; nil if none was ever seen.
-local KIND_ORDER = {
-    friendlyPlayer = { "friendlyPlayer", "friendlyNPC", "otherPlayer", "otherNPC" },
-    friendlyNPC = { "friendlyNPC", "friendlyPlayer", "otherNPC", "otherPlayer" },
-    otherPlayer = { "otherPlayer", "otherNPC", "friendlyPlayer", "friendlyNPC" },
-    otherNPC = { "otherNPC", "otherPlayer", "friendlyNPC", "friendlyPlayer" },
-}
-local function PlateSize(unit)
-    local ok, plate = pcall(C_NamePlate.GetNamePlateForUnit, unit)
-    local size = ok and plate and not (plate.IsForbidden and plate:IsForbidden()) and MeasurePlate(plate)
-    if size then return size end
-    local sizes = ns.db and ns.db.plateSizes
-    if type(sizes) ~= "table" then return nil end
-    for _, kind in ipairs(KIND_ORDER[PlateKind(unit)]) do
-        if type(sizes[kind]) == "table" then return sizes[kind] end
-    end
-end
-
--- Sizes the cursor plate to match; the recorded sizes if there's nothing to match.
-local function FitToGame(unit)
-    local size = PlateSize(unit) or {}
-    local width, height = size.width or BAR_WIDTH, size.height or BAR_HEIGHT
-    blizzard:SetScale(FullPlateScale())
-    health:SetSize(width, height)
-    healthBg:SetSize(width + BAR_BG_WIDTH - BAR_WIDTH - BG_SHRINK, height + BAR_BG_HEIGHT - BAR_HEIGHT - BG_SHRINK)
-    cast:SetWidth(width)
-    Font(name, "SystemFont_NamePlate_Outlined", "GameFontNormalSmall")
-    if size.font then
-        local file, _, flags = name:GetFont()
-        if file then pcall(name.SetFont, name, file, size.font, flags) end
-    end
-    return width, height
-end
-
-local function ShowBlizzard(unit)
-    local barWidth, barHeight = FitToGame(unit)
-
-    local isPlayer = ns.Bool(UnitIsPlayer, unit) == true
-    local isFriend = ns.Bool(UnitIsFriend, "player", unit) == true
-    local classR, classG, classB
-    if isPlayer then classR, classG, classB = ClassColor(unit) end
-
-    local okName, value = pcall(UnitName, unit)
-    SetText(name, okName and value or "")
-
-    -- "Names only" for friendly players, if the game is set to it.
-    local nameOnly = isPlayer and isFriend and CVarOn("nameplateShowOnlyNameForFriendlyPlayerUnits")
-    if nameOnly and classR and CVarOn("nameplateUseClassColorForFriendlyPlayerUnitNames") then
-        name:SetTextColor(classR, classG, classB)
-    else
-        name:SetTextColor(1, 1, 1)
-    end
-    -- The same test the health bar's colour uses below.
-    local classColoredBar = classR and CVarOn(isFriend and "nameplateShowFriendlyClassColor" or "nameplateShowClassColor")
-    ColorName(name, unit, classColoredBar and not nameOnly)
-    health:SetShown(not nameOnly)
-
-    if not nameOnly then
-        local okMax, maximum = pcall(UnitHealthMax, unit)
-        local okCur, current = pcall(UnitHealth, unit)
-        if okMax and okCur then
-            if not pcall(health.SetMinMaxValues, health, 0, maximum) then
-                pcall(health.SetMinMaxValues, health, 0, 100)
-            end
-            pcall(health.SetValue, health, current)
-        end
-        -- The game's colours: class colour if it is set to that for this side, light blue for
-        -- other friendly players, grey for a mob someone else tagged, otherwise friend/foe.
-        if classColoredBar then
-            health:SetStatusBarColor(classR, classG, classB)
-        elseif isPlayer and isFriend then
-            health:SetStatusBarColor(unpack(FRIENDLY_PLAYER_COLOR))
-        elseif not isPlayer and ns.Bool(UnitPlayerControlled, unit) == false
-            and ns.Bool(UnitIsTapDenied, unit) == true then
-            health:SetStatusBarColor(0.9, 0.9, 0.9)
-        elseif not pcall(function() health:SetStatusBarColor(UnitSelectionColor(unit, true)) end) then
-            health:SetStatusBarColor(0.6, 0.6, 0.6)
-        end
-        UpdateLevel(unit)
-        UpdateCast(unit)
-    else
-        levelFrame:Hide()
-        cast:Hide()
-    end
-
-    local width = barWidth + BAR_BG_WIDTH - BAR_WIDTH + LEVEL_WIDTH * 2 + 14
-    name:SetWidth(width)
-    local total = name:GetStringHeight()
-    if not nameOnly then
-        total = total + 6 + barHeight + (BAR_BG_HEIGHT - BAR_HEIGHT) / 2
-        if cast:IsShown() then total = total + 7 + castPush + CAST_HEIGHT + 1 + cast.text:GetStringHeight() end
-    end
-    blizzard:SetSize(width, total)
-    blizzard:Show()
-    return total
-end
-
----------------------------------------------------------------------------
--- Group labels: "Friend, Guild" on a line under the plate
----------------------------------------------------------------------------
-
--- Under the plate, where a pet's owner would go. No brackets and its own colour, so it isn't
--- mistaken for an owner or an NPC title.
-local groupLabel = holder:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-groupLabel:SetTextColor(0.55, 0.8, 1)
-groupLabel:Hide()
-
--- Places the label under whichever plate is showing; returns the height it adds.
-local function PlaceGroupLabel(text, style, blizzardHeight)
-    if not text then
-        groupLabel:Hide()
-        return 0
-    end
-    groupLabel:SetText(text)
-    groupLabel:ClearAllPoints()
-    if style == "ForeverUI" then
-        -- Below anything ForeverUI hangs under its plate (an NPC title, the cast bar).
-        local below = 2 + castPush -- clear of an isolating glow (castPush is its reach)
-        local title = rawget(fuiPlate, "title")
-        if title and title:IsShown() then below = math.max(below, title:GetStringHeight() * fuiHolder:GetScale() + 3 + castPush) end
-        local castBar = rawget(fuiPlate, "cast")
-        if castBar and castBar:IsShown() then below = math.max(below, castBar:GetHeight() * fuiHolder:GetScale() + 6 + castPush) end
-        groupLabel:SetPoint("TOP", fuiPlate, "BOTTOM", 0, -below)
-    else
-        -- The plate is drawn at the game's plate scale; the label at normal size. Without a cast
-        -- bar the glow wraps the bottom of the bar, so an isolating one pushes the label clear of
-        -- it (castPush, its reach); a cast bar is pushed out of the glow already, and the label
-        -- sits under that.
-        local push = cast:IsShown() and 0 or castPush
-        groupLabel:SetPoint("TOP", blizzard, "TOP", 0, -(blizzardHeight * blizzard:GetScale() + 2 + push))
-        groupLabel:Show()
-        return groupLabel:GetStringHeight() + 4 + push
-    end
-    groupLabel:Show()
-    return groupLabel:GetStringHeight() + 4
-end
-
----------------------------------------------------------------------------
--- Used by Core.lua
----------------------------------------------------------------------------
-
-ns.Card = { NotePlateSizes = NotePlateSizes }
-
-function ns.Card.ShowFor(unit)
-    local labels = ns.GroupLabels(unit)
-    -- An isolating glow pushes the cast bar (and ForeverUI's title) down out of its way.
-    local colors = ns.SparkleColors(unit)
-    castPush = colors and ns.IsolatePush() or 0
-    cast:ClearAllPoints()
-    cast:SetPoint("TOP", health, "BOTTOM", 0, -7 - castPush)
-    if ShowForeverUI(unit) then
-        blizzard:Hide()
-        ns.IsolateForeverPlate(fuiPlate, castPush)
-        -- ForeverUI hangs its cast bar under the plate; keep it, and the label, off the cursor.
-        cursorGap = 48 + castPush + PlaceGroupLabel(labels, "ForeverUI")
-        ns.Card.style = "ForeverUI"
-    else
-        if fuiPlate then fuiPlate:Hide() end
-        local height = ShowBlizzard(unit)
-        local extra = PlaceGroupLabel(labels, "Blizzard", height)
-        blizzard:SetHeight(height + extra / blizzard:GetScale())
-        cursorGap = 22
-        ns.Card.style = "Blizzard"
-    end
-    -- Group sparkle round the plate: ForeverUI's box, or the Blizzard look's name, bar and level
-    -- (just the name if names only); the cast bar too unless the glow pushed it out of the way.
-    if colors then
-        local region = ns.Card.style == "ForeverUI" and fuiPlate
-            or (health:IsShown()
-                and ns.FitBounds(cursorBounds, health, name, levelFrame, LEVEL_GAP,
-                    castPush == 0 and CURSOR_EXTRAS or nil) or ns.FitName(cursorBounds, name))
-        local bar = ns.Card.style == "ForeverUI" and ns.ForeverHealthBar(fuiPlate)
-            or (health:IsShown() and health or region)
-        cursorSparkle:Cover(region, colors, nil, bar)
-    else
-        cursorSparkle:Hide()
-    end
-    holder:Show()
-end
-
-function ns.Card.Hide()
-    holder:Hide()
-end
-
--- The same label under game plates (the game's or ForeverUI's): every plate
--- on screen of a ticked group's member, and the one you hover when it already has a plate, since
--- NOH then draws no plate of its own. Each is NOH's own frame anchored under the plate's parts: nothing of the
--- plate itself is changed. One per plate, from a pool.
-local gameLabels, spareGameLabels = {}, {}
-
-local function Visible(region)
-    if type(region) ~= "table" or not region.IsVisible then return false end
-    local ok, shown = pcall(region.IsVisible, region)
-    return ok and shown == true
-end
-
--- A region's bottom edge on screen (in physical pixels: its bottom times its scale), or nil if
--- it isn't plain.
-local function ScreenBottom(region, scale)
-    local ok, bottom = pcall(region.GetBottom, region)
-    if not ok or not PlainNumber(bottom) then return nil end
-    return bottom * scale
-end
-
--- Something the game actually draws: a visible texture that isn't see-through, or a visible font
--- string with text in it (secret text counts, it still shows).
-local function DrawnRegion(region)
-    if not Visible(region) then return false end
-    local okType, kind = pcall(region.GetObjectType, region)
-    if not okType then return false end
-    if kind == "FontString" then
-        local ok, text = pcall(region.GetText, region)
-        return ok and (IsSecret(text) or (text ~= nil and text ~= ""))
-    end
-    if kind == "Texture" then
-        local ok, alpha = pcall(region.GetAlpha, region)
-        return ok and (IsSecret(alpha) or (type(alpha) == "number" and alpha > 0.05))
-    end
-    return false
-end
-
-ns.DrawnRegion = DrawnRegion -- for HasShownPlate in Core.lua
-
--- The lowest drawn bottom edge under frame (its regions and those of its visible children, a few
--- levels down), in physical pixels; lowest so far passed in. Hidden children are skipped whole.
-local function LowestDrawn(frame, depth, lowest)
-    local okScale, scale = pcall(frame.GetEffectiveScale, frame)
-    scale = okScale and PlainNumber(scale) or nil
-    if scale then
-        local okRegions, regions = pcall(function() return { frame:GetRegions() } end)
-        for _, region in ipairs(okRegions and regions or {}) do
-            if DrawnRegion(region) then
-                local bottom = ScreenBottom(region, scale)
-                if bottom and (not lowest or bottom < lowest) then lowest = bottom end
-            end
-        end
-    end
-    if depth > 0 then
-        local okKids, kids = pcall(function() return { frame:GetChildren() } end)
-        for _, child in ipairs(okKids and kids or {}) do
-            if Visible(child) then lowest = LowestDrawn(child, depth - 1, lowest) end
-        end
-    end
-    return lowest
-end
-
--- How far below the health bar's bottom (in UIParent px, the label's units) the lowest drawn
--- part of a game plate reaches, 0 if nothing is lower; nil if it can't be measured.
-local LOWEST_DEPTH = 4
-local function LowestDrawnDrop(unitFrame, bar)
-    local okScale, barScale = pcall(bar.GetEffectiveScale, bar)
-    barScale = okScale and PlainNumber(barScale) or nil
-    local barBottom = barScale and ScreenBottom(bar, barScale)
-    if not barBottom then return nil end
-    local lowest = LowestDrawn(unitFrame, LOWEST_DEPTH, nil)
-    if not lowest or lowest >= barBottom then return 0 end
-    return (barBottom - lowest) / UIParent:GetEffectiveScale()
-end
-
--- Labels under the game's own (engine-drawn) plates: off since 2026-12-18, the user's decision,
--- because they still ran into the cast bar. true brings them back (measured by LowestDrawnDrop).
--- ForeverUI's plates, whose parts NOH knows, keep theirs.
-local ENGINE_PLATE_LABELS = false
-
--- The lowest part of a game plate the label goes under, and the gap below it.
-local function GameLabelAnchor(plate)
-    local fui = rawget(plate, "foreverPlate")
-    if Visible(fui) then
-        local below, title, castBar = 2, rawget(fui, "title"), rawget(fui, "cast")
-        if Visible(title) then
-            local ok, h = pcall(title.GetStringHeight, title)
-            if ok and PlainNumber(h) then below = math.max(below, h + 3) end
-        end
-        if Visible(castBar) then
-            local ok, h = pcall(castBar.GetHeight, castBar)
-            if ok and PlainNumber(h) then below = math.max(below, h + 6) end
-        end
-        return fui, below
-    end
-    -- The game's own plates: off (ENGINE_PLATE_LABELS). Their layout can't be fully read, so the
-    -- label still ran into their cast bar.
-    if not ENGINE_PLATE_LABELS then return nil end
-    local unitFrame = rawget(plate, "UnitFrame")
-    if not unitFrame or (unitFrame.IsForbidden and unitFrame:IsForbidden()) then return nil end
-    local container = rawget(unitFrame, "HealthBarsContainer")
-    local bar = rawget(unitFrame, "healthBar") or (container and rawget(container, "healthBar"))
-    if Visible(bar) then
-        -- Under the lowest thing the game draws on its plate (cast bar, spell name, anything
-        -- else), whatever this client calls it: hung from the health bar, as far below it as that.
-        local drop = LowestDrawnDrop(unitFrame, bar)
-        if drop then return bar, drop + 3 end
-    end
-    -- Measuring failed: the cast bar by the names other clients use, else the health bar.
-    local castBar = rawget(unitFrame, "castBar") or rawget(unitFrame, "CastBar")
-    if Visible(castBar) then return castBar, 2 end
-    if Visible(bar) then return bar, 3 end
-    return nil
-end
-
-function ns.Card.HideGameLabel(plate)
-    local frame = plate and gameLabels[plate]
-    if not frame then return end
-    gameLabels[plate] = nil
-    frame:Hide()
-    frame:ClearAllPoints()
-    spareGameLabels[#spareGameLabels + 1] = frame
-end
-
--- Shows text under the plate, push px further down to clear an isolating glow (ns.IsolatePush;
--- the glow wraps the game plate's cast bar, and ForeverUI's title and cast bar move down by the
--- same amount, so the whole gap grows by it). Returns whether it could (not without text, or
--- with nothing to hang it on).
-function ns.Card.ShowGameLabel(plate, text, push)
-    local anchor, below
-    if text and plate and not (plate.IsForbidden and plate:IsForbidden()) then
-        anchor, below = GameLabelAnchor(plate)
-        if anchor then below = below + (push or 0) end
-    end
-    if not anchor then
-        ns.Card.HideGameLabel(plate)
-        return false
-    end
-    local frame = gameLabels[plate]
-    if not frame then
-        frame = table.remove(spareGameLabels)
-        if not frame then
-            frame = CreateFrame("Frame", nil, UIParent)
-            frame:SetFrameStrata("BACKGROUND")
-            frame:SetSize(1, 1)
-            frame:EnableMouse(false)
-            frame.text = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-            frame.text:SetTextColor(0.55, 0.8, 1)
-            frame.text:SetPoint("TOP")
-        end
-        gameLabels[plate] = frame
-    end
-    frame.text:SetText(text)
-    frame:ClearAllPoints()
-    if not pcall(frame.SetPoint, frame, "TOP", anchor, "BOTTOM", 0, -below) then
-        ns.Card.HideGameLabel(plate)
-        return false
-    end
-    frame:Show()
-    return true
-end
-
-function ns.Card.IsShown()
-    return holder:IsShown()
 end
 
 ---------------------------------------------------------------------------

@@ -15,11 +15,12 @@ Core rules:
 - 1.1 A unit that is already showing a nameplate never gets a second one. If the one it has is faded, hovering brings it to full opacity (2.6); otherwise hovering does nothing for that unit.
 - 1.2 NOH draws what the game draws for a nameplate, in the game's fixed position above the unit. There is one exception: when a glow would overlap information on the nameplate, that content is shifted just enough to avoid the overlap.
 - 1.3 NOH works alongside ForeverUI and respects how it manages and draws nameplates.
-- 1.4 On the game's Options > Nameplates page, NOH concerns itself only with **Friendly Player Nameplates**, its sub-settings, **Always Show Nameplates**, and the settings that turn nameplates on or off for the unit types in Reveal For. Every other setting there is left to whatever is drawing the nameplates, the game or ForeverUI, along with its results.
-- 1.5 NOH turns on the game settings it needs by itself: the first time it runs, when NOH is turned on, when a Reveal For type is ticked, and when an Ignored context ends. It remembers how each one was. A setting the player turns off afterwards stays off until they tick the type again or click Fix Conflicts.
+- 1.4 On the game's Options > Nameplates page, NOH concerns itself only with **Friendly Player Nameplates**, its sub-settings, **Always Show Nameplates**, the settings that turn nameplates on or off for the unit types in Reveal For, and how far away nameplates appear (1.9). Every other setting there is left to whatever is drawing the nameplates, the game or ForeverUI, along with its results.
+- 1.5 NOH turns on the game settings it needs by itself: the first time it runs, when NOH is turned on, when a Reveal For type is ticked, and when an Ignored context ends. It remembers how each one was. A setting the player turns off afterwards stays off until they tick the type again or click Fix Now.
 - 1.6 The game's settings, and ForeverUI's when its nameplates are on, decide what a nameplate looks like. They also decide which ones show for any unit type that isn't ticked under Reveal For, except as section 5 describes.
 - 1.7 Everything works the same with and without ForeverUI.
 - 1.8 While the selected unit is showing a nameplate, it is drawn in front of every other nameplate and every other nameplate's glow.
+- 1.9 While NOH is working, how far away nameplates appear depends on the place: the game's default distance in major cities (7.1), dungeons and raids, and the farthest everywhere else. A change of place during combat takes effect when combat ends. The player's own distance comes back when NOH is turned off and in Ignored contexts. While ForeverUI draws the nameplates, its own distance setting applies instead.
 
 Words used below:
 
@@ -50,9 +51,9 @@ Words used below:
 - 2.12 If the player turns a type's nameplates off in the game, NOH unticks that type under Reveal For. One game setting can cover several types, and then all of them are unticked.
 - 2.13 Each type under Reveal For has a combat icon, two crossed swords, that is either on or off. Clicking it switches it. It goes by whether the unit is in combat, not the player. While the type is unticked the icon is disabled, and it keeps its setting for when the type is ticked again.
   - On: NOH works in combat for that type. Its nameplates stay hidden until hovered, as they do out of combat.
-  - Off: NOH leaves units of that type alone while they are in combat, so their nameplates show without hovering. The icon has a NO symbol over it.
+  - Off: NOH leaves units of that type alone while they are in combat, so their nameplates show without hovering. The icon has a red NO symbol (a circle with a diagonal line) over it.
   - It is on by default for the friendly types, and off for Neutral NPCs, Enemy Players, Enemy Pets & Minions and Enemy NPCs.
-  - Its tooltip reads: "Use NOH in combat."
+  - Its tooltip names the type: "Use NOH for Friendly Players in combat." while it's on, and "Don't use NOH for Friendly Players in combat." while it's off. It has no tooltip while disabled.
 
 ## 3. How the hover nameplate looks
 
@@ -91,7 +92,7 @@ An option of Group Focus, off by default. It can't be ticked while no group is t
 - 5.7 Group Focus, and this option with it, needs the game's Always Show Nameplates and Friendly Player Nameplates on. Ticking this option turns on whichever is off.
 - 5.8 Unticking it leaves the game's settings on. Members' nameplates go back to showing on hover, and everyone else's follow Reveal For.
 - 5.9 The game refuses these changes in combat, so the settings are unavailable in combat (8.7).
-- 5.10 While a group is ticked and either setting is off, NOH shows a warning on the settings page and the minimap button, and offers a Fix Conflicts button. The button turns on what's missing, and ticks Friendly Players under Reveal For if turning the setting off had unticked it. The player can ignore the warning. NOH gives no other warnings about game settings.
+- 5.10 While a group is ticked and either setting is off, NOH shows a warning on the settings page and the minimap button, and offers a Fix Now button at the top of the page, under the description, in a box with a dark red outline and a short explanation. The button turns on what's missing, and ticks Friendly Players and Friendly Pets & Minions again under Reveal For if turning the setting off had unticked them. The player can ignore the warning. NOH gives no other warnings about game settings.
 - 5.11 If either setting is switched off during play while a group is ticked, a chat message says so once.
 
 ### 5c. While it's off
@@ -100,7 +101,7 @@ An option of Group Focus, off by default. It can't be ticked while no group is t
 
 ## 6. Glow
 
-- 6.1 Each group has its own glow switch, on by default, which works only while the group is ticked. One group can have the glow while another is shown without it.
+- 6.1 Each group has its own glow switch, on by default, which works only while the group is ticked. One group can have the glow while another is shown without it. Its tooltip names the group: "Apply a highlight to each member of Friends." while it's on, and "Don't highlight members of Friends." while it's off. It has no tooltip while disabled.
 - 6.2 A member's nameplate glows whenever it's visible, whether it shows because of NOH, the game or ForeverUI.
 - 6.3 Friends glow magenta, Guild Members green, Party Members blue. Someone in several groups gets all their colours in one glow, in equal shares. With the game's Colorblind Mode on, the game's adjustable item-quality colours are used: Epic, Uncommon and Rare.
 - 6.4 The glow goes round everything the nameplate is showing, or just the name when that's all there is. It follows the nameplate's size. It is drawn at the same depth as the nameplate it belongs to.
@@ -109,7 +110,7 @@ An option of Group Focus, off by default. It can't be ticked while no group is t
 
 ## 7. Ignored
 
-- 7.1 The contexts are Raids, Dungeons and Towns (anywhere you're resting), all ticked by default.
+- 7.1 The contexts are Raids, Dungeons and Cities. None is ticked by default. The description under Ignored says why a player would tick them. Cities are only the major ones: Stormwind, Ironforge, Darnassus, Orgrimmar, Thunder Bluff and Undercity. Inns and smaller towns, such as the Crossroads, don't count.
 - 7.2 In a ticked context NOH steps aside: nothing shows on hover or through Always On and Hide Others, and NOH hides nothing the player's own settings would show. This starts the moment the context begins and ends the moment it's over.
 - 7.3 What shows then is what the player's own game settings, as they were before NOH changed them, would show. So nameplates never suddenly appear everywhere because of NOH. NOH puts those settings back for as long as the context lasts. If the player is in combat when the context begins or ends, the settings change once combat is over, and until then NOH keeps hiding the nameplates those settings wouldn't show.
 - 7.4 Ignored overrides both Reveal For and Group Focus.

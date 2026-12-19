@@ -1,26 +1,22 @@
 # Nameplates on Hover (NOH)
 
-A World of Warcraft: Forever add-on: hover over a unit and a small nameplate for it (name, level, health and cast bar) appears next to your cursor.
+A World of Warcraft: Forever add-on that hides nameplates until you want them: hover over a unit and its nameplate appears above it.
 
 **Alpha.** This is an early test version (0.9.0-alpha). Much of it hasn't been tested widely in game yet, so expect rough edges, and please report anything that looks wrong.
 
-It draws its own plate instead of revealing the game's. The game only makes nameplates for up to 40 units within about 60 yards, and add-ons can't choose which, so in busy places the unit you hover often has no nameplate at all. This plate works for any unit you can hover, however crowded it is. Whether it works doesn't depend on any other add-on or on the game's nameplate settings; those only decide how it looks.
+It reveals the game's own nameplates (or ForeverUI's) rather than drawing new ones, so a unit the game has no nameplate for shows nothing. For that it needs the game's **Always Show Nameplates** on, and the game's nameplates on for the unit types you've ticked. It turns those on by itself, remembers how they were, and keeps the nameplates hidden until you hover over or select the unit. If you turn one of those settings off afterwards, it stays off. As usual in the game, a unit whose nameplate is on has no name over its head, and that includes the hidden ones.
 
 ## Look
 
-- **With ForeverUI's Nameplates module on**, the plate is drawn by ForeverUI's own nameplate code, so it looks exactly like your ForeverUI plates and follows their settings. ForeverUI's rules about which units get plates don't apply to it: you asked for it by hovering.
-- **Otherwise** it uses a Blizzard-style plate that follows the game's nameplate settings: size, class colours for friendly and enemy players, and names only for friendly players.
-- In either style, when health bars are in class colours, players of the other faction get their name coloured by threat, red when they're PvP and yellow otherwise, so you can still tell them apart.
-- If ForeverUI's drawing ever fails (for example after a ForeverUI update), the Blizzard style is used instead.
-- **If ForeverUI shows tooltips at the cursor**, the tooltip for units in the world is hidden while Nameplates on Hover is on, so it doesn't cover the plate. Tooltips for unit frames, items and spells are unchanged.
+- **With ForeverUI's Nameplates module on**, you see ForeverUI's nameplates. Its rules about which units get one don't apply to the ones you hover: you asked for them.
+- **Otherwise** you see the game's own nameplates, following its nameplate settings.
+- **If ForeverUI shows tooltips at the cursor**, the tooltip for units in the world is hidden while Nameplates on Hover is on, so it doesn't get in the way. Tooltips for unit frames, items and spells are unchanged.
 
 ## The 40-nameplate cap
 
 The game draws nameplates for at most 40 units, and add-ons can't choose which. With **Always Show Nameplates** on, those 40 fill up quickly in a busy place. The unit you want often isn't one of them. You can even click a unit to target it, move the mouse away, and find it still has no nameplate.
 
-With **Always Show Nameplates** off (Options → Nameplates), the game only draws the nameplates you ask for, such as your target's, so it never reaches the cap. Click a unit and its nameplate always appears. Nameplates on Hover covers everything else: hover over any unit to see its plate without targeting it.
-
-Either setting works with the add-on; which you use is up to you.
+Nameplates the add-on is hiding count towards the 40 too. So in a crowd, hovering someone can show nothing because the game never gave them a nameplate.
 
 ## Install
 
@@ -35,14 +31,14 @@ World of Warcraft\_forever_\Interface\AddOns\
 - `/noh` opens the settings. You can also find them under **Options → AddOns → Nameplates on Hover**.
 - **Pop Out** (top right of the settings) moves the settings into their own window that you can move and resize. **Dock** in that window puts them back. While popped out, `/noh` and the minimap button open the window, and the Options page has a button that opens it.
 - **On / off**: right-click the minimap button, `/noh toggle` (or `/noh on`, `/noh off`), or a key you set under **Options → Keybindings → AddOns**.
-- **Minimap button**: left-click opens the settings, right-click turns the add-on on or off, and dragging moves it round the map. It reads "NOH" in gold, grey while the add-on is off. The **Minimap Button** checkbox on the settings page (or `/noh minimap`) hides or shows it.
+- **Minimap button**: left-click opens the settings, right-click turns the add-on on or off, and dragging moves it round the map. It reads "NOH" in gold, grey while the add-on is off. A small warning icon on it means a game setting is stopping Group Focus from working; hover over the button to see which one. The **Minimap Button** checkbox on the settings page (or `/noh minimap`) hides or shows it.
 - `/noh debug` prints what the add-on sees for the unit under your mouse.
-- `/noh reset` puts every setting back to its default and reloads the UI.
+- `/noh reset` puts every setting back to its default, puts back the game settings it had turned on, and reloads the UI.
 
 ## Settings
 
-- **Modifier Keys**: Shift, Control and Alt checkboxes, all off by default. The plate only shows while every ticked key is held.
-- **Reveal For**: the unit types that get the plate.
+- **Modifier Keys**: Shift, Control and Alt checkboxes, all off by default. Nameplates only show on hover while every ticked key is held.
+- **Reveal For** (all on by default): the unit types whose nameplates stay hidden until you hover over or select the unit, even ones you already had on. Unticked types are left to the game. Ticking a type turns its nameplates on in the game, and turning them off in the game unticks it here. The **crossed swords** at the right of each type say whether the add-on works in combat for it. On, its nameplates stay hidden until hovered. Off (with a red NO symbol), they show while the unit is fighting. It's on by default for the friendly types and off for the rest.
   - Friendly Players
   - Friendly Pets & Minions
   - Friendly NPCs
@@ -50,21 +46,21 @@ World of Warcraft\_forever_\Interface\AddOns\
   - Enemy Players
   - Enemy Pets & Minions
   - Enemy NPCs
-- **Group Focus: Friends / Guild Members / Party Members** (all on by default): people in a ticked group get the plate even if their unit type is unticked above. Friends means your friends list and Battle.net friends. Party Members means the people in your party; in a raid, the others in your own group of five (never the whole raid).
-  - **Glow**: a ticked group has a little cluster of stars at the far right of its row. Click it to turn that group's glow on or off (all on by default). While on, the stars are in its colour (Friends magenta, Guild Members green, Party Members blue), and a member's nameplate glows in that colour whenever it's on screen, whoever put it there: Nameplates on Hover's own plate at your cursor, the game's nameplates, or ForeverUI's. Which nameplates are out is up to your game settings and **Always On and Hide Others**. Nameplates of friendly players in dungeons and raids can't glow: the game locks them away from add-ons. Someone in several groups gets all their colours in the one glow, shared out equally.
-  - **Always On and Hide Others** (off by default): nearby members of your ticked groups always have their nameplates, and other friendly players and their pets show just their names. NPCs, enemies and your target aren't affected: their nameplates follow the game's own settings. Hovering someone whose nameplate is hidden still shows the plate at your cursor. While it's off, group members get the plate at your cursor on hover, and the game's nameplates are left alone. Always On needs the game's Always Show Nameplates and nameplates for friendly players. If either is off, the checkbox turns red and a warning icon appears under it, with a **Fix Conflicts** button that turns them on, and a chat message tells you if one is switched off while you're playing. The add-on only changes those settings when you click the button, and never changes them back. Hidden nameplates still count towards the 40-nameplate cap, and Always On does nothing in dungeons and raids.
-- **Ignored: Raids / Dungeons / Towns** (all off by default): no plate at your cursor in a ticked place, not even for someone in a ticked group. Nameplates that are already on screen keep their glow. Towns means anywhere the game counts as resting (cities and inns).
-- **Group Focus Glow**: how the group glow looks. Each style's preview has its own **Speed** slider, 1 (slow) to 5 (fast), 3 by default, and **Intensity** slider, 1 to 5: for most styles how bright the glow is (5, full brightness, by default), but for Ping and Collapse the line's thickness and spacing, for Orbs their size, for Emit how far it spreads and how high it rises (and, below 3, how bright), and for Sparkles how many there are (3, the style as designed, by default). **Style** shows each look (Stars, Dots, Ping, Collapse, Orbs, Emit, Rider or Sparkles, Dots by default; Ping sends outlines of the plate rippling outwards like sonar, Collapse sends them closing in on the plate, Orbs spins six glowing orbs in the groups' colours round the plate, Emit sends glowing embers up from the health bar, Rider sweeps a light side to side just above the plate, and Sparkles pops little magic-wand stars in and out round it) running round a sample nameplate; click one to choose it. The chosen one has a blue border. Click the star at the top right of a style to make it a favourite: favourites show small in a Favorites row above the styles, where clicking one chooses it and its star removes it. Each group glows in its own colour (Friends magenta, Guild green, Party blue); with the game's colour-blind settings on (Accessibility: Colorblind Mode), the glows and the group line switch to the item-quality colours you can adjust there: Guild in the Uncommon colour, Friends in Epic, Party in Rare.
-
-## Group line
-
-A line under the plate names the groups the unit is in, such as `Friend, Guild` (from Friend, Guild, Party; only the ones that apply). Players from the other faction get their faction's name (`Alliance` or `Horde`), red when they're PvP and yellow otherwise, like their name. It has no brackets and its own colour, so it isn't mistaken for a pet's owner or an NPC title.
+- **Group Focus: Friends / Guild Members / Party Members** (all on by default): hovering over someone in a ticked group shows the nameplates of every nearby member of that group, even if their unit type is unticked above. Friends means your friends list and Battle.net friends. Party Members means the people in your party; in a raid, the others in your own group of five (never the whole raid).
+  - **Glow**: a ticked group has a little cluster of stars at the far right of its row. Click it to turn that group's glow on or off (all on by default). While on, the stars are in its colour (Friends magenta, Guild Members green, Party Members blue), and a member's nameplate glows in that colour whenever it's on screen, whoever put it there. Nameplates of friendly players in dungeons and raids can't glow: the game locks them away from add-ons. Someone in several groups gets all their colours in the one glow, shared out equally.
+  - **Full opacity on hover**: any nameplate you hover over is at full opacity, even if the game or ForeverUI fades it.
+  - **Always On and Hide Others** (off by default): nearby members of your ticked groups always show their nameplates, and other friendly players and their pets show nothing until you hover over them. NPCs, enemies and your target aren't affected. Turning it on also turns on the game's Always Show Nameplates and Friendly Player Nameplates. Turning it off leaves those on, and group members go back to showing on hover. It can't hide or show friendly players in dungeons and raids, where the game locks their nameplates.
+  - **Fix Now**: Group Focus needs the game's Always Show Nameplates and Friendly Player Nameplates. If you turn one off, a chat message, the settings page and the minimap button say so, and this button at the top of the settings page turns it back on.
+- **Ignored: Raids / Dungeons / Cities** (all off by default): in a ticked place the add-on steps aside. Nothing shows on hover or through **Always On and Hide Others**, and your own nameplate settings, as they were before the add-on changed them, come back until you leave. If you're in combat, that waits until it ends. Nameplates on screen keep their glow. Raids and Dungeons are there because the game won't let the add-on hide friendly nameplates in them. Cities is for when the crowds make hovering unreliable (see the 40-nameplate cap above). It means the major ones: Stormwind, Ironforge, Darnassus, Orgrimmar, Thunder Bluff and Undercity.
+- **Group Focus Glow**: how the group glow looks. Each style's preview has its own **Speed** slider, 1 (slow) to 5 (fast), 3 by default, and **Intensity** slider, 1 to 5: for most styles how bright the glow is (5, full brightness, by default), but for Ping and Collapse the line's thickness and spacing, for Orbs their size, for Emit how far it spreads and how high it rises (and, below 3, how bright), and for Sparkles how many there are (3, the style as designed, by default). **Style** shows each look (Stars, Dots, Ping, Collapse, Orbs, Emit, Rider or Sparkles, Dots by default; Ping sends outlines of the plate rippling outwards like sonar, Collapse sends them closing in on the plate, Orbs spins six glowing orbs in the groups' colours round the plate, Emit sends glowing embers up from the health bar, Rider sweeps a light side to side just above the plate, and Sparkles pops little magic-wand stars in and out round it) running round a sample nameplate; click one to choose it. The chosen one has a blue border. Click the star at the top right of a style to make it a favourite: favourites show small in a Favorites row above the styles, where clicking one chooses it and its star removes it. Each group glows in its own colour (Friends magenta, Guild green, Party blue); with the game's colour-blind settings on (Accessibility: Colorblind Mode), the glows switch to the item-quality colours you can adjust there: Guild in the Uncommon colour, Friends in Epic, Party in Rare.
 
 ## Notes
 
-- **No second plate.** A unit that already has a nameplate drawn by the game, ForeverUI or another add-on never gets one on hover, even if its nameplate is only a name or is faint behind a wall. This follows whatever decides those plates: the game's nameplate options, and ForeverUI's rules such as Only show my target. A unit whose nameplate Always On is hiding still gets the plate at your cursor.
-- The plate shows for units in the 3D world, not when your mouse is on a unit frame or raid frame.
-- On Forever some unit details are hidden from add-ons. The plate still fills its health bar; the percentage or cast bar may be blank when the game won't share them.
+- **No second nameplate.** If a unit is already showing one, hovering only brings it to full opacity.
+- **Nameplates appear from farther away** while the add-on is on, except in major cities, dungeons and raids, where the game's default distance is used. If ForeverUI draws your nameplates, its own View distance applies instead.
+- **Turning the add-on off** puts back the game settings it had changed. Turning it on again turns them back on.
+- **In combat** the add-on's settings are locked, because the game doesn't allow nameplate settings to change then. The pop-out window closes.
+- Hovering works for units in the 3D world, not when your mouse is on a unit frame or raid frame.
 - The `## Interface` value in the `.toc` is `16001` (Forever 1.60.1). Update it when the game version changes.
 
 ## License

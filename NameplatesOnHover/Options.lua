@@ -12,9 +12,14 @@ local GAP = 2               -- between rows
 local SCROLL_BOTTOM_SPACE = 32 -- px of empty page under the last box in the scrolling area
 local BOX_PAD = 12
 local BOX_PAD_X = 18        -- inside a box's left and right edges (50% more than BOX_PAD, the user's request)
+-- A yellow warning triangle (the game's own is orange), on the settings page and the minimap button.
+local WARNING_TEXTURE = "Interface\\AddOns\\NameplatesOnHover\\Media\\Warning"
+local BUTTON_HEIGHT = 28    -- every red button, with a little room above and below its text (the user's request)
+local POP_BUTTON_WIDTH = 90 -- Pop Out / Dock, and Fix Now to match
 local PLAIN_PAD = 4         -- above and below the rows of a box with no border
 local BOX_GAP = 10
 local BOX_BG_INSET = 3      -- the box background stops this far inside the border's outer edge
+local NOTICE_WIDTH = 300 -- px, the Fix Now box (the user's choice)
 local PAGE_LEFT = 12         -- left edge of the title, the boxes and the modifier row
 local COLUMN_GAP = 20
 local STACKED_GAP = 18      -- between columns stacked one under the other
@@ -260,6 +265,13 @@ local function RefreshPage()
     header.on:SetSize(header.indent + math.min(title:GetStringWidth(), textWidth), title:GetStringHeight())
     header.description:SetWidth(textWidth)
     local yFixed = -(8 + header.on:GetHeight() + 8 + header.description:GetStringHeight() + 4)
+    if header.conflict:IsShown() then
+        header.conflict:ClearAllPoints()
+        -- Centered over the boxes; narrower only if they are.
+        local noticeWidth = math.min(boxWidth, NOTICE_WIDTH)
+        header.conflict:SetPoint("TOPLEFT", fixed, "TOPLEFT", PAGE_LEFT + (boxWidth - noticeWidth) / 2, yFixed - 6)
+        yFixed = yFixed - 6 - header.conflict.Fit(noticeWidth) - 4
+    end
     local yScroll = -4
     -- Places a box at the given spot and width; returns its height.
     local function PlaceBox(box, x, y, frameWidth)
@@ -268,8 +280,10 @@ local function RefreshPage()
         box.frame:SetWidth(frameWidth)
         local padY = box.plain and PLAIN_PAD or BOX_PAD
         local padX = box.padX or (box.plain and 0 or BOX_PAD_X)
+        -- As much room under the rows as to their left (the user's request).
+        local padBottom = box.plain and PLAIN_PAD or BOX_PAD_X
         local height = Stack(box.rows, box.frame, padX, -padY, frameWidth - padX * 2)
-            + padY * 2
+            + padY + padBottom
         box.frame:SetHeight(height)
         return height
     end
@@ -440,9 +454,15 @@ local function AddColumns()
     return function(i) currentColumn = i and row.columns[i] or nil end
 end
 
--- Everything under the description is greyed out and unclickable while the add-on is off.
+-- The settings are locked in combat. ns.inCombat is kept by the watcher at the end of CreateOptions:
+-- the game says combat is starting just before InCombatLockdown turns true.
+local function Locked()
+    return ns.inCombat or InCombatLockdown()
+end
+
+-- Everything under the description is greyed out and unclickable while the add-on is off, or in combat.
 local function PageEnabled()
-    return ns.db.enabled
+    return ns.db.enabled and not Locked()
 end
 
 -- The Glow box is greyed out and unclickable too while no group is ticked with its sparkle on: its
@@ -462,12 +482,12 @@ end
 -- NOH's own tooltip: a plain frame with the game tooltip's border and background, a white title
 -- and blue body text. It's built by hand rather than from the game's tooltip, because that one
 -- lays out its own lines and size and so ignored the width and the gap under the title. It
--- stays put to the left of the section its control belongs to, with its top level with the
--- control's top. Every tooltip has the same width.
+-- stays put just above the control it's for, starting a little to the left of it. Every tooltip has the same width.
 local BODY_FONT = "GameTooltipText" -- the body text's font object
 local BODY_GAP = 4                  -- between the title and the body (the game's 2, plus 2)
 local TOOLTIP_PAD = 10              -- inside the border, as in the game's tooltip
-local TOOLTIP_GAP = 4               -- between the tooltip and the section
+local TOOLTIP_GAP = 4               -- between the tooltip and the control under it
+local TOOLTIP_REACH = 8             -- how far it starts to the left of the control's left edge
 local BLUE = { 0, 0x77 / 255, 1 }   -- #0077FF
 local BLUE_CODE = "|cff0077ff"
 -- The old Modifier Keys tooltip (removed 2026-12-18): what every NOH tooltip's width is measured by.
@@ -524,7 +544,7 @@ local function StyleTooltip(frame)
     edge:SetBackdropColor(0.09, 0.09, 0.19, 1) -- fully opaque
 end
 
-local function ShowTooltip(owner, section, title, text)
+local function ShowTooltip(owner, title, text)
     if not ownTooltip then
         ownTooltip = CreateFrame("Frame", nil, UIParent)
         ownTooltip:SetFrameStrata("TOOLTIP")
@@ -543,7 +563,12 @@ local function ShowTooltip(owner, section, title, text)
         body:SetJustifyH("LEFT")
         body:SetWordWrap(true)
         body:SetTextColor(BLUE[1], BLUE[2], BLUE[3])
-        local _, size = body:GetFont()
+        -- 2 points smaller than the game's tooltip text (the user's request).
+        local file, size, flags = body:GetFont()
+        if file and size then
+            size = size - 2
+            body:SetFont(file, size, flags)
+        end
         body:SetSpacing((size or 12) * (LINE_HEIGHT - 1))
         ownTooltip.head, ownTooltip.body = head, body
     end
@@ -557,10 +582,14 @@ local function ShowTooltip(owner, section, title, text)
         + body:GetStringHeight() + TOOLTIP_PAD)
 
     ownTooltip:ClearAllPoints()
-    -- How far the control's top is below the section's, in the tooltip's own scale.
-    local drop = (owner:GetTop() - section:GetTop()) * owner:GetEffectiveScale()
-        / ownTooltip:GetEffectiveScale()
-    ownTooltip:SetPoint("TOPRIGHT", section, "TOPLEFT", -TOOLTIP_GAP, drop)
+    -- Under the control instead if there's no room for it above.
+    local top = (owner:GetTop() or 0) * owner:GetEffectiveScale()
+    local needed = (ownTooltip:GetHeight() + TOOLTIP_GAP) * ownTooltip:GetEffectiveScale()
+    if top + needed <= UIParent:GetTop() * UIParent:GetEffectiveScale() then
+        ownTooltip:SetPoint("BOTTOMLEFT", owner, "TOPLEFT", -TOOLTIP_REACH, TOOLTIP_GAP)
+    else
+        ownTooltip:SetPoint("TOPLEFT", owner, "BOTTOMLEFT", -TOOLTIP_REACH, -TOOLTIP_GAP)
+    end
     ownTooltip:Show()
 end
 
@@ -579,6 +608,21 @@ local function Text(parent, font, r, g, b)
     return fs
 end
 
+-- The game's standard red button, with its text centered in it from top to bottom: the template is made
+-- for a lower button, and can leave the text off center in a taller one.
+local function RedButton(parent)
+    local button = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
+    button:SetHeight(BUTTON_HEIGHT)
+    button:SetText(" ") -- so its text exists
+    local text = button:GetFontString()
+    if text then
+        text:ClearAllPoints()
+        text:SetPoint("CENTER", button, "CENTER", 0, 0)
+        text:SetJustifyV("MIDDLE")
+    end
+    return button
+end
+
 ---------------------------------------------------------------------------
 -- Controls
 ---------------------------------------------------------------------------
@@ -588,7 +632,6 @@ end
 -- unclickable, but still shows its own tick.
 local function AddCheckbox(label, note, get, set, font, tooltip, available)
     local row = AddRow(28)
-    local section = currentBox.frame -- its tooltip shows to the left of this
     local box = CreateFrame("CheckButton", nil, row, "UICheckButtonTemplate")
     box:SetSize(26, 26)
     box:SetPoint("TOPLEFT")
@@ -630,7 +673,7 @@ local function AddCheckbox(label, note, get, set, font, tooltip, available)
     -- Only the checkbox and the label's text count as the toggle, not the empty space after it.
     local emptyRight = 0
     row.OnWidth = function(width)
-        text:SetWidth(width - 32)
+        text:SetWidth(width - 32 - (row.reserved or 0)) -- reserved: for a button at the right edge
         small:SetWidth(width - 40)
         ShowNote()
         emptyRight = math.max(0, width - 30 - text:GetStringWidth())
@@ -641,7 +684,7 @@ local function AddCheckbox(label, note, get, set, font, tooltip, available)
     -- either lights the box, and the optional tooltip shows for both.
     local function Enter()
         if box:IsEnabled() then box:LockHighlight() end
-        if tooltip then ShowTooltip(row, section, label, tooltip) end
+        if tooltip then ShowTooltip(row, label, tooltip) end
     end
     -- Moving between the label and the checkbox stays inside the toggle: no flicker.
     local function Leave()
@@ -811,13 +854,11 @@ local function Star(parent, size, x, y, layer)
     return star
 end
 
--- The one tooltip shared by every group's glow switch, always in the same place: left of the
--- Groups box, level with its top.
-local GLOW_HELP = "Click to turn each group's nameplate glow on or off."
+-- How the glow switches' tooltips name each group, after "member of".
+local GLOW_GROUP_NAMES = { friends = "Friends", guild = "your guild", party = "your party" }
 
 local function AddSparkleToggle(row, info)
     local db = ns.db
-    local section = currentBox.frame
     local button = CreateFrame("Button", nil, row)
     button:SetSize(24, 22)
     button:SetPoint("RIGHT", row, "TOPRIGHT", -2, -13) -- level with the checkbox
@@ -850,14 +891,20 @@ local function AddSparkleToggle(row, info)
             end
         end
     end
+    local function Explain() -- no tooltip while disabled (the user's request)
+        if not button:IsEnabled() then return end
+        ShowTooltip(button, "Focus Glow", (db.sparkles[info.key] and "Apply a highlight to each member of "
+            or "Don't highlight members of ") .. (GLOW_GROUP_NAMES[info.key] or info.label) .. ".")
+    end
     button:SetScript("OnClick", function()
         ns.SetSparkle(info.key, not db.sparkles[info.key])
         ns.Refresh()
         RefreshPage()
+        Explain() -- it says what's chosen now
     end)
-    button:SetScript("OnEnter", function(self)
+    button:SetScript("OnEnter", function()
         Paint()
-        ShowTooltip(section, section, "Glow", GLOW_HELP)
+        Explain()
     end)
     button:SetScript("OnLeave", function()
         Paint()
@@ -867,66 +914,149 @@ local function AddSparkleToggle(row, info)
         -- Unticked groups keep their switch, greyed out and unclickable (it was hidden until the
         -- user asked for it disabled instead).
         button:SetEnabled(PageEnabled() and db.relationships[info.key] and true or false)
+        if not button:IsEnabled() and button:IsMouseOver() then HideTooltip() end
         Paint()
     end
     Paint()
 end
 
--- A warning icon and a button on a row of their own below the Always On checkbox (checkRow, its
--- row, whose label turns red), shown only while Always On is ticked and a game nameplate setting keeps
--- it from working (ns.GlowConflicts). The button turns on what's off. Meanwhile the whole control,
--- checkbox included, has one tooltip, saying what's wrong, in one place.
-local function AddGlowConflict(checkRow)
-    local section = currentBox.frame
-    local buttonRow = AddRow(24) -- hidden, it takes up no room
-    local button = CreateFrame("Button", nil, buttonRow, "UIPanelButtonTemplate")
-    button:SetText("Fix Conflicts")
-    button:SetSize(button:GetFontString():GetStringWidth() + 20, 20)
-    button:SetPoint("LEFT", 30, 0) -- in line with the checkbox's label
+-- A unit type's combat icon, at the far right of its row: two crossed swords while NOH works in combat
+-- for that type, with a red NO symbol over them while it doesn't. Dimmed and unclickable while the type is
+-- unticked, still showing its own setting.
+local COMBAT_ICON = 26 -- px
+local NO_TEXTURE = "Interface\\AddOns\\NameplatesOnHover\\Media\\No" -- a plain circle and diagonal, white, with smooth edges
+-- The brightest red in the game's standard button (UI-Panel-Button-Up): 165, 8, 8.
+local NO_RED = { 165 / 255, 8 / 255, 8 / 255 }
+local function AddCombatToggle(row, info)
+    local db = ns.db
+    row.reserved = COMBAT_ICON + 8
+    local button = CreateFrame("Button", nil, row)
+    button:SetSize(COMBAT_ICON + 2, COMBAT_ICON + 2)
+    button:SetPoint("RIGHT", row, "TOPRIGHT", -2, -13) -- level with the checkbox
     button:SetMotionScriptsWhileDisabled(true)
-    local icon = CreateFrame("Frame", nil, buttonRow)
-    icon:SetSize(20, 20)
-    icon:SetPoint("RIGHT", button, "LEFT", -5, 0) -- under the checkbox
-    icon:EnableMouse(true)
-    local art = icon:CreateTexture(nil, "ARTWORK")
-    art:SetAllPoints()
-    art:SetTexture("Interface\\DialogFrame\\UI-Dialog-Icon-AlertNew")
+    local swords = button:CreateTexture(nil, "ARTWORK")
+    swords:SetSize(COMBAT_ICON, COMBAT_ICON)
+    swords:SetPoint("CENTER", 1.2, 0.8) -- turned, the art is off centre: a pommel stuck out of the NO circle
+    swords:SetTexture("Interface\\CharacterFrame\\UI-StateIcon") -- the game's own in-combat icon
+    swords:SetTexCoord(0.5, 1, 0, 0.49)
+    swords:SetRotation(math.rad(-22)) -- clockwise (the user's choice)
+    local no = button:CreateTexture(nil, "OVERLAY")
+    no:SetAllPoints()
+    no:SetTexture(NO_TEXTURE)
+    if no.SetSnapToPixelGrid then -- drawn where it falls, so the edges stay smooth
+        no:SetSnapToPixelGrid(false)
+        no:SetTexelSnappingBias(0)
+    end
 
-    local function Explain()
-        local names = ns.GlowConflicts()
-        if #names == 0 then return end
-        local what = table.concat(names, " and ")
-        ShowTooltip(checkRow, section, "Always On Can't Work Yet", "The game's options have " .. what
-            .. " turned off, so your groups' nameplates can't stay on screen. Click the Fix Conflicts button to turn "
-            .. (#names > 1 and "those game settings" or "that game setting") .. " on."
-            .. (InCombatLockdown() and " You can't change this in combat." or ""))
+    local function Paint()
+        local on = db.combat[info.key]
+        local usable = button:IsEnabled()
+        local hovered = usable and button:IsMouseOver()
+        no:SetShown(not on)
+        if usable then no:SetVertexColor(NO_RED[1], NO_RED[2], NO_RED[3]) else no:SetVertexColor(0.5, 0.5, 0.5) end
+        swords:SetDesaturated(not on or not usable)
+        button:SetAlpha(usable and 1 or 0.35)
+        swords:SetAlpha((hovered or not usable) and 1 or 0.85) -- only the swords, so the red stays true
     end
-    buttonRow:EnableMouse(true)
-    for _, frame in ipairs({ buttonRow, button, icon }) do
-        frame:SetScript("OnEnter", Explain)
-        frame:SetScript("OnLeave", HideTooltip)
+    local function Explain() -- no tooltip while disabled (the user's request)
+        if not button:IsEnabled() then return end
+        ShowTooltip(button, "Combat", (db.combat[info.key] and "Use" or "Don't use") .. " NOH for "
+            .. info.label .. " in combat.")
     end
-    -- After the checkbox's own tooltip, replacing it; with no conflict Explain does nothing.
-    for _, frame in ipairs({ checkRow, checkRow.box }) do frame:HookScript("OnEnter", Explain) end
     button:SetScript("OnClick", function()
-        ns.TurnOnGamePlates()
+        ns.SetCombat(info.key, not db.combat[info.key])
+        RefreshPage()
+        Explain() -- it says what's chosen now
+    end)
+    button:SetScript("OnEnter", function()
+        Paint()
+        Explain()
+    end)
+    button:SetScript("OnLeave", function()
+        Paint()
+        HideTooltip()
+    end)
+    refreshers[#refreshers + 1] = function()
+        button:SetEnabled(PageEnabled() and db.categories[info.key] and true or false)
+        if not button:IsEnabled() and button:IsMouseOver() then HideTooltip() end
+        Paint()
+    end
+    Paint()
+end
+
+-- At the top of the page, under the description, a box with a dark red outline: why it's there, in
+-- white beside a warning icon, and the Fix Now button under that, at the right. Shown only while a
+-- game nameplate setting that's off keeps Group Focus from working
+-- (ns.Conflicts); RefreshPage places it and makes room for it.
+local NOTICE_GAP = 8 -- px between the button and the text
+local NOTICE_ICON = 20    -- px, in a column of its own to the left of the text
+local NOTICE_ICON_GAP = 8 -- px between the two
+local function AddConflictNotice()
+    local notice = CreateFrame("Frame", nil, fixed, "BackdropTemplate")
+    notice:Hide()
+    notice:SetBackdrop({
+        bgFile = "Interface\\Buttons\\WHITE8X8",
+        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+        edgeSize = 12,
+        insets = { left = BOX_BG_INSET, right = BOX_BG_INSET, top = BOX_BG_INSET, bottom = BOX_BG_INSET },
+    })
+    notice:SetBackdropColor(0.102, 0.053, 0.06, 1) -- the other boxes' near-black with a little red
+    notice:SetBackdropBorderColor(0.75, 0.04, 0.04, 1) -- the border art is gray, so it comes out darker
+    local button = RedButton(notice)
+    button:SetText("Fix Now")
+    button:SetSize(POP_BUTTON_WIDTH, BUTTON_HEIGHT)
+    button:SetPoint("BOTTOMRIGHT", -BOX_PAD, BOX_PAD)
+    local why = Text(notice, "GameFontHighlightSmall", 1, 1, 1)
+    why:SetPoint("TOPLEFT", BOX_PAD + NOTICE_ICON + NOTICE_ICON_GAP, -BOX_PAD)
+    local icon = notice:CreateTexture(nil, "ARTWORK")
+    icon:SetSize(NOTICE_ICON, NOTICE_ICON)
+    icon:SetPoint("TOPLEFT", BOX_PAD, -BOX_PAD)
+    icon:SetTexture(WARNING_TEXTURE)
+    button:SetScript("OnClick", function()
+        ns.FixConflicts()
         RefreshPage()
     end)
     refreshers[#refreshers + 1] = function()
-        local conflict = #ns.GlowConflicts() > 0
-        -- Began or ended under the mouse (a click on the checkbox or the button): the tooltip follows.
-        if conflict ~= buttonRow:IsShown() then
-            if checkRow.box:IsMouseOver() or checkRow.text:IsMouseOver() then
-                checkRow:GetScript("OnEnter")(checkRow)
-                Explain() -- GetScript may leave out the hook above
-            elseif not conflict and buttonRow:IsMouseOver() then
-                HideTooltip()
-            end
+        local names = ns.Conflicts()
+        notice:SetShown(#names > 0)
+        button:SetEnabled(not Locked())
+        if #names == 0 then return end
+        why:SetText("Group Focus can't work while the game's " .. table.concat(names, " and ")
+            .. (#names > 1 and " settings are off." or " setting is off."))
+    end
+    -- Fits it to the width; returns its height.
+    function notice.Fit(width)
+        why:SetWidth(width - BOX_PAD * 2 - NOTICE_ICON - NOTICE_ICON_GAP)
+        local height = BOX_PAD * 2 + button:GetHeight() + NOTICE_GAP + math.max(NOTICE_ICON, why:GetStringHeight())
+        notice:SetSize(width, height)
+        return height
+    end
+    return notice
+end
+
+-- The Always On checkbox (checkRow, its row) while those settings keep it from working: its label is
+-- red, and its tooltip says why.
+local function AddConflictWarning(checkRow)
+    local function Explain()
+        local names = ns.Conflicts(true)
+        if #names == 0 then return end
+        ShowTooltip(checkRow, "Group Focus Can't Work",
+            "Turned off in the game's options: " .. table.concat(names, ", ") .. ". Click Fix Now at the top of "
+            .. "the page to turn " .. (#names > 1 and "them" or "it") .. " on.")
+    end
+    -- After the checkbox's own tooltip, replacing it.
+    for _, frame in ipairs({ checkRow, checkRow.box }) do frame:HookScript("OnEnter", Explain) end
+    local had = false
+    refreshers[#refreshers + 1] = function()
+        local conflict = #ns.Conflicts(true) > 0
+        -- Began or ended under the mouse (a click on the checkbox): the tooltip follows.
+        if conflict ~= had and (checkRow.box:IsMouseOver() or checkRow.text:IsMouseOver()) then
+            checkRow:GetScript("OnEnter")(checkRow)
+            Explain() -- GetScript may leave out the hook above
         end
-        buttonRow:SetShown(conflict)
+        had = conflict
         -- The game's warning red. The checkbox's own refresher, run just before, sets the usual colour.
         if conflict then checkRow.text:SetTextColor(1, 0.125, 0.125) end
-        button:SetEnabled(not InCombatLockdown())
     end
 end
 
@@ -1437,7 +1567,7 @@ end
 -- Testers box (tester and dev builds only; see Channel.lua)
 ---------------------------------------------------------------------------
 
-local TESTER_BUTTON_HEIGHT = 22
+local TESTER_BUTTON_HEIGHT = BUTTON_HEIGHT
 local TESTER_BUTTON_GAP = 8
 
 -- A tester build's number (yyyymmddHHMM, UTC) as a date and time.
@@ -1486,13 +1616,14 @@ local TESTER_ACTIONS = {
     { label = "Debug", tooltip = "Runs /noh debug: prints to chat what NOH sees right now. To catch a hover, "
         .. "type /noh debug with the mouse over a unit instead.",
       run = function() SlashCmdList.NAMEPLATEONHOVER("debug") end, devOnly = true },
+    { label = "Reload", tooltip = "Reloads the game's interface, the same as typing /reload.",
+      run = function() ReloadUI() end },
 }
 
 local function AddTestersBox()
     StartBox()
     local always = function() return true end
     AddHeader("Testers", "Only tester builds have this box. Thank you for trying NOH early.", always)
-    local section = currentBox.frame
 
     -- Which build this is, and how to update it.
     local statusRow = AddRow(40)
@@ -1510,14 +1641,14 @@ local function AddTestersBox()
     for _, action in ipairs(TESTER_ACTIONS) do
         -- Dev-only buttons are left out of tester builds (see TESTER_ACTIONS).
         if not action.devOnly or ns.CHANNEL == "dev" then
-            local button = CreateFrame("Button", nil, buttonRow, "UIPanelButtonTemplate")
+            local button = RedButton(buttonRow)
             button:SetText(action.label)
             button:SetSize(button:GetFontString():GetStringWidth() + 24, TESTER_BUTTON_HEIGHT)
             button:SetScript("OnClick", function()
                 HideTooltip()
                 action.run()
             end)
-            button:SetScript("OnEnter", function(self) ShowTooltip(self, section, action.label, action.tooltip) end)
+            button:SetScript("OnEnter", function(self) ShowTooltip(self, action.label, action.tooltip) end)
             button:SetScript("OnLeave", HideTooltip)
             buttons[#buttons + 1] = button
         end
@@ -1682,8 +1813,8 @@ function ns.CreateOptions()
     -- The description, 2 points smaller than the game's normal font. While ForeverUI shows its
     -- tooltips at the cursor (Core.lua then hides them for units in the world), it goes on to say
     -- so, in the tooltips' blue.
-    local DESCRIPTION = "Hover over a unit to reveal its nameplate right next to your cursor "
-        .. "(ForeverUI compatible)."
+    local DESCRIPTION = "Hover over a unit to reveal its nameplate (ForeverUI compatible)."
+    local LOCKED_NOTE = "Settings can't be changed in combat. They'll be back as soon as it ends."
     local FOREVERUI_NOTE = "ForeverUI is currently set to show tooltips at the cursor, so its "
         .. "tooltips for units in the world are hidden while NOH is on."
     local description = Text(fixed, "GameFontHighlight", 0.8, 0.8, 0.8)
@@ -1695,27 +1826,26 @@ function ns.CreateOptions()
     description:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -8) -- in line with the title text
     description:SetText(DESCRIPTION)
     refreshers[#refreshers + 1] = function()
-        description:SetText(ns.ForeverUITooltipAtCursor()
+        description:SetText(Locked() and ("|cffff2020" .. LOCKED_NOTE .. "|r") or ns.ForeverUITooltipAtCursor()
             and (DESCRIPTION .. " " .. BLUE_CODE .. FOREVERUI_NOTE .. "|r") or DESCRIPTION)
     end
-    header = { description = description, on = on, indent = indent }
+    header = { description = description, on = on, indent = indent, conflict = AddConflictNotice() }
 
     -- Top right: Pop Out moves the settings into their own window (and closes Options); in that
     -- window it reads Dock and moves them back. RefreshPage places it and sets its text.
-    local popButton = CreateFrame("Button", nil, fixed, "UIPanelButtonTemplate")
-    popButton:SetSize(90, 22)
+    local popButton = RedButton(fixed)
+    popButton:SetSize(POP_BUTTON_WIDTH, BUTTON_HEIGHT)
     popButton:SetText("Pop Out")
     popButton:SetScript("OnClick", function()
         HideTooltip()
         ns.SetPopout(not db.popout)
     end)
-    -- What popping out is for: a window you can move and resize, to keep beside the game. The
-    -- tooltip sits just left of the button (it is its own section), not left of the page.
+    -- What popping out is for: a window you can move and resize, to keep beside the game.
     popButton:SetScript("OnEnter", function(self)
         if db.popout then
-            ShowTooltip(self, self, "Dock", "Put the settings back on their page in the Options window.")
+            ShowTooltip(self, "Dock", "Put the settings back on their page in the Options window.")
         else
-            ShowTooltip(self, self, "Pop Out", "Open the settings in a window of their own. You can "
+            ShowTooltip(self, "Pop Out", "Open the settings in a window of their own. You can "
                 .. "move and resize it, so it's easier to see how changes impact what you see.")
         end
     end)
@@ -1750,61 +1880,47 @@ function ns.CreateOptions()
 
     -- Unit types first, in two columns: friendly and neutral on the left, enemies on the right.
     StartBox()
-    AddHeader("Reveal For", "Select which units get a nameplate on hover.")
+    AddHeader("Reveal For", "Nameplates of the checked units stay hidden until you hover over or select the unit.")
     local TypeColumn = AddColumns()
     for _, info in ipairs(ns.CATEGORIES) do
         TypeColumn(info.key:find("^enemy") and 2 or 1)
-        AddCheckbox(info.label, nil,
+        AddCombatToggle(AddCheckbox(info.label, nil,
             function() return db.categories[info.key] end,
-            function(on) db.categories[info.key] = on end)
+            function(on) ns.SetType(info.key, on) end), info)
     end
     TypeColumn(nil)
 
     -- "Group Focus" (left) and "Ignored" (right), each in its own box.
     -- These add to the unit types above: a ticked group shows even if its type is unticked.
     StartBox()
-    AddHeader("Group Focus", function()
-        -- With Always On on, in the ForeverUI note's blue (but grey with the rest of the page).
-        if db.alwaysOn and ns.AnyGroupTicked() then
-            local text = "Nearby members of the selected groups will display their nameplates all of the time."
-            return PageEnabled() and (BLUE_CODE .. text .. "|r") or text
-        end
-        return "Members of selected groups get a nameplate on hover, whatever their unit type."
-    end)
+    AddHeader("Group Focus", "Members of selected groups get a nameplate on hover, whatever their unit type.")
     for _, info in ipairs(ns.RELATIONSHIPS) do
         local row = AddCheckbox(info.label, nil,
             function() return db.relationships[info.key] end,
-            function(on) db.relationships[info.key] = on end,
+            function(on) ns.SetGroup(info.key, on) end,
             nil, info.tooltip)
         if info.sparkle then AddSparkleToggle(row, info) end
     end
     -- Set apart from the groups themselves. Greyed out while no group is ticked.
     AddRow(6)
-    AddGlowConflict(AddCheckbox("Always On and Hide Others", nil,
+    AddConflictWarning(AddCheckbox("Always On and Hide Others", nil,
         function() return db.alwaysOn end,
-        function(on) db.alwaysOn = on end,
-        nil, "Keeps nameplates on nearby members of the selected groups, and hides those of other "
-            .. "friendly players and their pets. NPCs and enemies aren't affected. When off, "
-            .. "group members get a nameplate on hover.",
+        ns.SetAlwaysOn,
+        nil, "Don't want to hover to see your groups? Enable this to always show their nameplates and hide "
+            .. "those of other friendly players.",
         ns.AnyGroupTicked))
 
     StartPartnerBox()
-    AddHeader("Ignored", "Units in selected places never show nameplates on hover.")
+    AddHeader("Ignored", "If NOH is distracting or doesn't work well in these places, set it to ignore them.")
     AddCheckbox("Raids", nil,
         function() return db.disableInRaid end,
         function(on) db.disableInRaid = on end)
     AddCheckbox("Dungeons", nil,
         function() return db.disableInDungeon end,
         function(on) db.disableInDungeon = on end)
-    AddCheckbox("Towns", nil,
-        function() return db.disableInTown end,
-        function(on) db.disableInTown = on end)
-    -- Combat: hidden for now (ns.SHOW_COMBAT_OPTION in Core.lua).
-    if ns.SHOW_COMBAT_OPTION then
-        AddCheckbox("Combat", nil,
-            function() return db.disableInCombat end,
-            function(on) db.disableInCombat = on end)
-    end
+    AddCheckbox("Cities", nil,
+        function() return db.disableInCity end,
+        function(on) db.disableInCity = on end)
 
     -- The look of the group sparkles: how fast they go round, and which style.
     StartBox()
@@ -1869,8 +1985,8 @@ function ns.CreateOptions()
         local now = ns.ForeverUITooltipAtCursor()
         -- ForeverUI's nameplates switched on or off: the previews change look.
         local fuiPlates = ns.ForeverUIPlatesOn()
-        -- The game's nameplate settings changed, or combat began or ended: the Groups warning.
-        local conflictsNow = table.concat(ns.GlowConflicts(), ",") .. tostring(InCombatLockdown())
+        -- The game's nameplate settings changed: the Groups warning.
+        local conflictsNow = table.concat(ns.Conflicts(), ",") .. #ns.Conflicts(true)
         if now ~= tooltipAtCursor or fuiPlates ~= fuiPlatesOn or conflictsNow ~= conflicts then
             tooltipAtCursor, fuiPlatesOn, conflicts = now, fuiPlates, conflictsNow
             RefreshPage()
@@ -1900,11 +2016,38 @@ function ns.CreateOptions()
     dockedNote:SetText("The settings are in their own window right now. You can move and resize it, "
         .. "so it's easier to see how changes impact what you see. To bring the settings back to "
         .. "this page, open the window and click Dock at its top right.")
-    local openWindow = CreateFrame("Button", nil, docked, "UIPanelButtonTemplate")
-    openWindow:SetSize(100, 24)
+    local openWindow = RedButton(docked)
+    openWindow:SetSize(100, BUTTON_HEIGHT)
     openWindow:SetPoint("TOPLEFT", dockedNote, "BOTTOMLEFT", 0, -10)
     openWindow:SetText("Open")
     openWindow:SetScript("OnClick", function() ns.ShowWindow() end)
+
+    -- In combat the settings are locked: the window closes (and stays closed until it's opened again),
+    -- everything on the page is greyed out under a frame that takes the clicks, and Open is disabled.
+    local DOCKED_NOTE = dockedNote:GetText()
+    local cover = CreateFrame("Frame", nil, page)
+    cover:SetAllPoints()
+    cover:SetFrameLevel(page:GetFrameLevel() + 500)
+    cover:EnableMouse(true)
+    cover:Hide()
+    local function Lock(locked)
+        ns.inCombat = locked
+        if locked then
+            HideTooltip()
+            if window then window:Hide() end
+        end
+        cover:SetShown(locked)
+        popButton:SetEnabled(not locked)
+        openWindow:SetEnabled(not locked)
+        dockedNote:SetText(locked and ("|cffff2020" .. LOCKED_NOTE .. "|r") or DOCKED_NOTE)
+        RefreshPage()
+    end
+    local combat = CreateFrame("Frame")
+    combat:RegisterEvent("PLAYER_REGEN_DISABLED")
+    combat:RegisterEvent("PLAYER_REGEN_ENABLED")
+    combat:SetScript("OnEvent", function(_, event) Lock(event == "PLAYER_REGEN_DISABLED") end)
+    if InCombatLockdown() then Lock(true) end -- reloaded in combat
+    refreshers[#refreshers + 1] = function() minimapToggle.box:SetEnabled(not Locked()) end
 
     local category = Settings.RegisterCanvasLayoutCategory(panel, "Nameplates on Hover")
     Settings.RegisterAddOnCategory(category)
@@ -1933,7 +2076,13 @@ local function OpenSettings()
     if not ns.settingsCategory then return end
     -- Popped out: /noh and the minimap button open or close the settings window instead.
     if ns.db.popout then
-        if window and window:IsShown() then window:Hide() else ns.ShowWindow(true) end
+        if window and window:IsShown() then
+            window:Hide()
+        elseif Locked() then
+            print("|cff66ccffNameplates on Hover:|r settings can't be changed in combat. Open them again when it ends.")
+        else
+            ns.ShowWindow(true)
+        end
         return
     end
     -- Clicked again while NOH's own opening of Options still shows NOH's page: close it, which
@@ -2348,6 +2497,16 @@ function ns.RefreshMinimapButton()
     end
 end
 
+-- The warning icon on the minimap button, shown as long as the settings page's is (ns.Conflicts).
+-- Called on Core.lua's glow timer, so it comes and goes with the game's settings.
+function ns.RefreshMinimapWarning()
+    if not minimapButton then return end
+    local conflict = #ns.Conflicts() > 0
+    if conflict == minimapButton.warning:IsShown() then return end
+    minimapButton.warning:SetShown(conflict)
+    if GameTooltip:IsOwned(minimapButton) then minimapButton:GetScript("OnEnter")(minimapButton) end
+end
+
 function ns.CreateMinimapButton()
     if minimapButton or not Minimap then return end
     local button = CreateFrame("Button", "NameplatesOnHoverMinimapButton", Minimap)
@@ -2375,6 +2534,17 @@ function ns.CreateMinimapButton()
     ring:SetSize(53, 53)
     ring:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
     ring:SetPoint("TOPLEFT")
+    -- A frame of its own, over the ring: ForeverUI's bar hides or restyles a button's own textures.
+    local warning = CreateFrame("Frame", nil, button)
+    warning:SetSize(14, 14)
+    warning:SetPoint("CENTER", background, "TOPRIGHT", -1, -1)
+    warning:SetFrameLevel(button:GetFrameLevel() + 5)
+    warning:EnableMouse(false)
+    local warningArt = warning:CreateTexture(nil, "OVERLAY")
+    warningArt:SetAllPoints()
+    warningArt:SetTexture(WARNING_TEXTURE) -- as on the settings page
+    warning:Hide()
+    button.warning = warning
 
     button:SetScript("OnClick", function(_, mouseButton)
         if mouseButton == "RightButton" then
@@ -2402,6 +2572,11 @@ function ns.CreateMinimapButton()
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
         GameTooltip:AddLine("Nameplates on Hover")
         GameTooltip:AddLine(ns.db.enabled and "|cff66ff66On|r" or "|cffff6666Off|r")
+        local conflicts = ns.Conflicts()
+        if #conflicts > 0 then
+            GameTooltip:AddLine("Group Focus can't work. Turned off in the game's options: "
+                .. table.concat(conflicts, ", ") .. ". Open settings and click Fix Now.", 1, 0.125, 0.125, true)
+        end
         GameTooltip:AddLine("Left-click: open or close settings", 0.8, 0.8, 0.8)
         GameTooltip:AddLine("Right-click: turn on or off", 0.8, 0.8, 0.8)
         GameTooltip:AddLine("Drag: move round the map", 0.8, 0.8, 0.8)
@@ -2411,6 +2586,7 @@ function ns.CreateMinimapButton()
 
     PlaceMinimapButton()
     ns.RefreshMinimapButton()
+    ns.RefreshMinimapWarning()
 end
 
 -- /noh results: the last /noh probe's full results in a window, without a /reload. The text can
@@ -2456,9 +2632,9 @@ local function ShowCopyWindow(titleText, text, clear, instructions)
         -- Clear at the bottom right, with the text area ending above it. (A plain Close button there
         -- was added and removed on 2026-12-18: the X is enough. It had only been missed because the
         -- window sat behind the pop-out. Clear was briefly "Clear and Close".)
-        local clearButton = CreateFrame("Button", nil, window, "UIPanelButtonTemplate")
+        local clearButton = RedButton(window)
         clearButton:SetText("Clear")
-        clearButton:SetSize(clearButton:GetFontString():GetStringWidth() + 24, 22)
+        clearButton:SetSize(clearButton:GetFontString():GetStringWidth() + 24, BUTTON_HEIGHT)
         clearButton:SetPoint("BOTTOMRIGHT", -RESULTS_PAD, RESULTS_PAD)
         -- Empties the text area too, so it's plain that everything is gone (the user's request).
         clearButton:SetScript("OnClick", function()
@@ -2468,14 +2644,14 @@ local function ShowCopyWindow(titleText, text, clear, instructions)
             window.box:SetText("")
         end)
         clearButton:SetScript("OnEnter", function(self)
-            if window.clear then ShowTooltip(self, window, "Clear", window.clear.tooltip) end
+            if window.clear then ShowTooltip(self, "Clear", window.clear.tooltip) end
         end)
         clearButton:SetScript("OnLeave", HideTooltip)
         window:HookScript("OnHide", HideTooltip)
         window.clearButton = clearButton
 
         local scroll = CreateFrame("ScrollFrame", nil, window, "UIPanelScrollFrameTemplate")
-        scroll:SetPoint("BOTTOMRIGHT", -(RESULTS_PAD + 22), RESULTS_PAD + 22 + 8)
+        scroll:SetPoint("BOTTOMRIGHT", -(RESULTS_PAD + 22), RESULTS_PAD + BUTTON_HEIGHT + 8)
         window.scroll = scroll -- its top is set on each show, under the instructions if any
         -- A black background behind the report text (the user's request), a little bigger than the
         -- text area, on its own layer between the window's border and the text.
@@ -2510,7 +2686,7 @@ local function ShowCopyWindow(titleText, text, clear, instructions)
     local helpHeight = instructions and (help:GetStringHeight() + INSTRUCTIONS_GAP) or 0
     scroll:ClearAllPoints()
     scroll:SetPoint("TOPLEFT", RESULTS_PAD, -(RESULTS_PAD + 22 + helpHeight))
-    scroll:SetPoint("BOTTOMRIGHT", -(RESULTS_PAD + 22), RESULTS_PAD + 22 + 8)
+    scroll:SetPoint("BOTTOMRIGHT", -(RESULTS_PAD + 22), RESULTS_PAD + BUTTON_HEIGHT + 8)
     resultsWindow:SetHeight(RESULTS_HEIGHT + helpHeight)
     resultsWindow.clear = clear
     resultsWindow.clearButton:SetShown(clear ~= nil)
@@ -2549,12 +2725,17 @@ SlashCmdList.NAMEPLATEONHOVER = function(msg)
     if msg == "debug" then
         ns.Debug()
     elseif msg == "reset" then
+        if Locked() then
+            print("|cff66ccffNameplates on Hover:|r settings can't be changed in combat. Try again when it ends.")
+            return
+        end
         -- Back to the defaults a first-time user gets: the saved settings are dropped, and the
         -- reload writes nothing back, so the next load starts fresh. That erases the recorded
         -- plate and probe results too. The one thing kept is a probe's unfinished restore (it
         -- can't put the game's settings back in combat), so the next load still does it.
         ns.RestoreProbeSettings()
         ns.RestoreOldSettings()
+        ns.ForgetTurnedOn()
         -- Game settings NOH couldn't put back yet (in combat) are kept, so the next load does it.
         local probeRestore = ns.db and ns.db.probeRestore
         local trackerRestore = ns.db and ns.db.trackerRestore
@@ -2589,13 +2770,11 @@ SlashCmdList.NAMEPLATEONHOVER = function(msg)
             print("|cff66ccffNameplates on Hover:|r use a whole number, such as /noh glow 5.")
             return
         end
-        local on, count, wanted, onHover = ns.ToggleTestSparkle(number)
+        local on, count, wanted = ns.ToggleTestSparkle(number)
         if on then
             print("|cff66ccffNameplates on Hover:|r "
                 .. (not ns.db.enabled and "test glow on, but NOH is off, so nothing glows until /noh on."
                     or not ns.PreviewSparkleColors() and "test glow on, but no group's glow is on in /noh."
-                    or onHover and "test glow on. Always Show Nameplates is off, so there are no nameplates to glow,"
-                        .. " and stray ones are hidden. Hover over a friendly player to see the glow."
                     or count == 0 and "test glow on, but no friendly player's nameplate is on screen yet."
                     or ("test glow on for %d of the %d friendly players asked for."):format(count, wanted))
                 .. " /noh glow again turns it off.")

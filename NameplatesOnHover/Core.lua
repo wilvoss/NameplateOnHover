@@ -1,10 +1,8 @@
 local ADDON_NAME, ns = ...
 
--- What this add-on does: hover over a unit and a small nameplate for it (name, level, health,
--- cast) appears next to your cursor. It draws its own plate rather than revealing the game's,
--- because the game only makes nameplates for up to 40 units within about 60 yards and add-ons
--- can't choose which, so in busy places the unit you hover often has none. It doesn't depend
--- on any other add-on or on the game's nameplate settings.
+-- What this add-on does (SPEC.md is the authority): hover over a unit and its own nameplate shows, in
+-- its place above the unit. NOH draws no nameplates itself: it hides and reveals the ones the game or
+-- ForeverUI made. A unit the game has no nameplate for shows nothing.
 
 -- Unit categories, mirroring the standard WoW unit divisions.
 ns.CATEGORIES = {
@@ -122,11 +120,11 @@ ns.DEFAULTS = {
         CTRL = false,
         ALT = false,
     },
-    -- Always in effect unless switched off for one of these.
+    -- Ignored: the contexts in which NOH steps aside. None by default (someone installing NOH in a
+    -- city would see nothing happen).
     disableInRaid = false,
     disableInDungeon = false,
-    disableInTown = false,
-    disableInCombat = false,
+    disableInCity = false,
     categories = {
         friendlyPlayer = true,
         friendlyPet = true,
@@ -136,6 +134,23 @@ ns.DEFAULTS = {
         enemyPet = true,
         enemyNPC = true,
     },
+    -- Each type's combat icon. true: NOH works in combat for it. false: its units' nameplates show
+    -- while they're fighting.
+    combat = {
+        friendlyPlayer = true,
+        friendlyPet = true,
+        friendlyNPC = true,
+        neutralNPC = false,
+        enemyPlayer = false,
+        enemyPet = false,
+        enemyNPC = false,
+    },
+    -- The game settings NOH has changed or leaves alone (see HOVER_SETTINGS).
+    applied = false,
+    turnedOn = {},
+    distanceWas = {}, -- character GUID -> their own nameplate distance (the game saves it per character)
+    leftOff = {},
+    autoUnticked = {},
     -- A person in "Groups" hovered in an "Ignored" place gets no plate: Ignored always wins
     -- (the People Win / Places Win choice was removed 2026-12-18).
     relationships = {
@@ -143,9 +158,8 @@ ns.DEFAULTS = {
         guild = true,
         friends = true,
     },
-    -- Always On. true: nearby members of the ticked groups always have their nameplate, and other
-    -- friendly players' (and their pets') are hidden; NPCs and enemies are left alone. false: members get NOH's plate on hover, like anyone else, and
-    -- game plates are left as the player has them.
+    -- Always On and Hide Others: members of the ticked groups always show their nameplate, and other
+    -- friendly players' (and their pets') are hidden until hovered.
     alwaysOn = false,
     -- Sparkles round the plates of a group's members, for groups with a sparkle colour.
     sparkles = {
@@ -225,7 +239,8 @@ local function MovePendingErrors()
 end
 
 -- Saved settings worth putting in a report: everything but the big recordings.
-local REPORT_SKIP = { plateDump = true, probeResult = true, testerErrors = true, window = true }
+local REPORT_SKIP = { plateDump = true, probeResult = true, testerErrors = true, window = true,
+    distanceWas = true }
 local function Describe(value, depth)
     if type(value) ~= "table" then return tostring(value) end
     if depth > 2 then return "{...}" end
@@ -291,6 +306,17 @@ function ns.ReportText()
                 end
             end
         end
+    end
+    local okSettings, gameSettings = pcall(ns.GameSettingsLine)
+    if okSettings then
+        Add("")
+        Add("Game nameplate settings: " .. gameSettings)
+    end
+    local okHovers, hovers = pcall(ns.RecentHoverLines)
+    if okHovers and #hovers > 0 then
+        Add("")
+        Add("Last units hovered (newest last):")
+        for _, line in ipairs(hovers) do Add("  " .. line) end
     end
     local okScales, scales = pcall(ns.PlateScaleLines)
     if okScales then
@@ -363,23 +389,42 @@ local function IsModifierHeld()
     return true
 end
 
--- Ignored > Combat is hidden for now (2026-12-18, the user's request), and does nothing while
--- hidden, so a saved tick can't switch NOH off in combat unseen. true brings it back.
-ns.SHOW_COMBAT_OPTION = false
+-- The major cities, by the game's map and area numbers. Inns and smaller towns don't count.
+local CITY_MAPS = { [1453] = true, [1454] = true, [1455] = true, [1456] = true, [1457] = true, [1458] = true }
+local CITY_AREAS = {
+    1519, -- Stormwind City
+    1537, -- Ironforge
+    1657, -- Darnassus
+    1637, -- Orgrimmar
+    1638, -- Thunder Bluff
+    1497, -- Undercity
+}
+local cityNames -- the areas' names in the game's language -> true
+
+local function InCity()
+    local ok, map = pcall(C_Map.GetBestMapForUnit, "player")
+    if ok and map and not IsSecret(map) and CITY_MAPS[map] then return true end
+    -- The map can be the zone round the city near its edges, so the zone's name counts as well.
+    if not cityNames then
+        cityNames = {}
+        for _, area in ipairs(CITY_AREAS) do
+            local okName, name = pcall(C_Map.GetAreaInfo, area)
+            if okName and type(name) == "string" and not IsSecret(name) then cityNames[name] = true end
+        end
+    end
+    local zone = GetRealZoneText()
+    return type(zone) == "string" and not IsSecret(zone) and cityNames[zone] == true
+end
 
 -- Whether the add-on applies right now, given where the player is and what they are doing.
 local function IsActive()
     if not db or not db.enabled then return false end
-    if ns.SHOW_COMBAT_OPTION and db.disableInCombat and (InCombatLockdown() or Bool(UnitAffectingCombat, "player")) then
-        return false
-    end
     if db.disableInRaid or db.disableInDungeon then
         local _, instanceType = IsInInstance()
         if db.disableInRaid and instanceType == "raid" then return false end
         if db.disableInDungeon and instanceType == "party" then return false end
     end
-    -- A town is anywhere the game counts as resting: a city or an inn.
-    if db.disableInTown and IsResting() then return false end
+    if db.disableInCity and InCity() then return false end
     return true
 end
 
@@ -472,93 +517,16 @@ local function TypeEnabled(unit)
     return not category or db.categories[category] == true
 end
 
--- It is someone you know and that box is ticked.
-local function PersonEnabled(unit)
-    for _, info in ipairs(ns.RELATIONSHIPS) do
-        if db.relationships[info.key] and RELATIONSHIP_TESTS[info.key](unit) then
-            return true
-        end
-    end
-    return false
-end
-
--- A player from the other faction, attackable or not: their faction's name ("Alliance"), or nil.
-local function OtherFaction(unit)
-    if Bool(UnitIsPlayer, unit) ~= true then return nil end
-    local okTheirs, theirs, theirsName = pcall(UnitFactionGroup, unit)
-    local okMine, mine = pcall(UnitFactionGroup, "player")
-    if not (okTheirs and okMine) or IsSecret(theirs) or IsSecret(theirsName) or IsSecret(mine) then return nil end
-    if (theirs == "Alliance" or theirs == "Horde") and theirs ~= mine then return theirsName or theirs end
-end
-ns.OtherFaction = OtherFaction -- the plate colours their names by threat
-
--- Flagged for PvP, or you can attack them: their name and faction label go red, not yellow.
-function ns.IsPvPThreat(unit)
-    return Bool(UnitIsPVP, unit) == true or Bool(UnitCanAttack, "player", unit) == true
-end
-
--- The colour code for an other-faction label: red for a PvP threat, otherwise the yellow the
--- game's own nameplates give their names (their selection colour; plain yellow if it's secret).
-local function FactionColorCode(unit)
-    if ns.IsPvPThreat(unit) then return "|cffff4040" end
-    local ok, r, g, b = pcall(UnitSelectionColor, unit, true)
-    if ok and r and not (IsSecret(r) or IsSecret(g) or IsSecret(b)) then
-        return ("|cff%02x%02x%02x"):format(r * 255, g * 255, b * 255)
-    end
-    return "|cffffff00"
-end
-
 -- /noh glow: a few random friendly players whose plates are on screen sparkle as your target would,
--- in the settings page preview's colours, and carry those groups' line, to try the look out.
--- Everyone else keeps their real glow, if any. Not saved.
+-- in the settings page preview's colours, to try the look out.
+-- Until it's turned off nobody else counts as in a group, so exactly the number asked for glow. Not saved.
 local testSparkle = false
 local testPlates = {} -- plate -> true for the ones picked (see PickTestPlates)
 
--- /noh glow with the game's Always Show Nameplates off: nobody in a group would have a plate, so
--- nobody is picked. The stray plates the game still shows are hidden (StrayPlatesHidden), and any
--- friendly player you hover stands in for a group member, on NOH's plate at the cursor.
-local function TestOnHover()
-    if not testSparkle then return false end
-    local ok, value = pcall(GetCVar, "nameplateShowAll")
-    return ok and not IsSecret(value) and value == "0"
-end
-
 local function IsTestUnit(unit)
     if not testSparkle then return false end
-    if unit == "mouseover" and TestOnHover() then
-        return Bool(UnitIsPlayer, unit) == true and Bool(UnitIsFriend, "player", unit) == true
-            and Bool(UnitIsUnit, unit, "player") ~= true
-    end
     local ok, plate = pcall(C_NamePlate.GetNamePlateForUnit, unit)
     return ok and plate and testPlates[plate] or false
-end
-
--- The groups this unit is in, as a short list for under the plate ("Friend, Guild"), or nil.
--- Every group that applies is named, ticked under Groups or not. A player from the
--- other faction gets their faction's name, red or yellow like their name.
--- For someone picked by /noh glow it names the preview's groups instead, true or not (ns.PreviewGroups).
--- A group whose glow is on (ticked, sparkle on) is named in its glow colour; the rest, and the
--- commas, keep the label's own soft blue.
-local function GlowName(info)
-    local color = info.sparkle and ns.GlowColor(info)
-    if color and db and db.relationships[info.key] and db.sparkles[info.key] then
-        return ("|cff%02x%02x%02x%s|r"):format(color[1] * 255, color[2] * 255, color[3] * 255, info.short)
-    end
-    return info.short
-end
-
-function ns.GroupLabels(unit)
-    local names = {}
-    if IsTestUnit(unit) then
-        for _, info in ipairs(ns.PreviewGroups()) do names[#names + 1] = GlowName(info) end
-    else
-        for _, info in ipairs(ns.RELATIONSHIPS) do
-            if RELATIONSHIP_TESTS[info.key](unit) then names[#names + 1] = GlowName(info) end
-        end
-    end
-    local faction = OtherFaction(unit)
-    if faction then names[#names + 1] = FactionColorCode(unit) .. faction .. "|r" end
-    return #names > 0 and table.concat(names, ", ") or nil
 end
 
 local RELATIONSHIP_BY_KEY = {}
@@ -606,23 +574,16 @@ end
 -- The colours the settings page's previews (and /noh glow) sparkle in, as a list, or nil (no
 -- sparkle): the groups that are ticked and have their sparkle on, in the order the sparkles were
 -- switched on (as a plate in all of them would show).
-function ns.PreviewGroups()
-    local groups = {}
-    if db then
-        if type(db.sparkleOrder) ~= "table" then TidySparkleOrder() end
-        for _, key in ipairs(db.sparkleOrder) do
-            local info = RELATIONSHIP_BY_KEY[key]
-            if info and info.sparkle and db.relationships[key] and db.sparkles[key] then
-                groups[#groups + 1] = info
-            end
+function ns.PreviewSparkleColors()
+    if not db then return nil end
+    if type(db.sparkleOrder) ~= "table" then TidySparkleOrder() end
+    local colors = {}
+    for _, key in ipairs(db.sparkleOrder) do
+        local info = RELATIONSHIP_BY_KEY[key]
+        if info and info.sparkle and db.relationships[key] and db.sparkles[key] then
+            colors[#colors + 1] = ns.GlowColor(info)
         end
     end
-    return groups
-end
-
-function ns.PreviewSparkleColors()
-    local colors = {}
-    for _, info in ipairs(ns.PreviewGroups()) do colors[#colors + 1] = ns.GlowColor(info) end
     return #colors > 0 and colors or nil
 end
 
@@ -649,87 +610,6 @@ local SHOWN_ALPHA = 0.25
 -- plate -> its glow, for the game plates NOH is marking (see "Glows on game plates" below).
 local sparkles = {}
 
--- The frame is on screen, however faint. One NOH itself is keeping invisible (Always On) isn't. An
--- alpha the game keeps secret counts as on screen.
-local function IsOnScreen(frame)
-    if ns.IsConcealed(frame) then return false end
-    local ok, visible, alpha = pcall(function() return frame:IsVisible(), frame:GetEffectiveAlpha() end)
-    if not ok or IsSecret(visible) or not visible then return false end
-    return IsSecret(alpha) or (type(alpha) == "number" and alpha > 0)
-end
-
--- The frame, or something inside it, draws a picture or text right now.
-local function DrawsSomething(frame, depth)
-    if frame.IsForbidden and frame:IsForbidden() then return false end
-    if not IsOnScreen(frame) then return false end
-    local okRegions, regions = pcall(function() return { frame:GetRegions() } end)
-    for _, region in ipairs(okRegions and regions or {}) do
-        if ns.DrawnRegion(region) then return true end
-    end
-    if depth > 0 then
-        local okKids, kids = pcall(function() return { frame:GetChildren() } end)
-        for _, child in ipairs(okKids and kids or {}) do
-            if DrawsSomething(child, depth - 1) then return true end
-        end
-    end
-    return false
-end
-
--- The game's own plate is showing a name or a health bar. (A friendly NPC's can be there for a
--- quest widget alone, with neither: not a nameplate.)
-local function GamePlateDrawn(frame)
-    if not IsOnScreen(frame) then return false end
-    local container = rawget(frame, "HealthBarsContainer")
-    local bar = rawget(frame, "healthBar") or (container and rawget(container, "healthBar"))
-    local name = rawget(frame, "name")
-    if not bar and not name then return true end
-    return (bar and IsOnScreen(bar)) or (name and ns.DrawnRegion(name)) or false
-end
-
--- Another add-on's plate, whatever it's called: either a child of the game's plate frame, or kept in
--- one of its fields and anchored to it (some add-ons give theirs another parent).
-local OTHER_PLATE_DEPTH = 4
-local function OtherPlateDrawn(plate, gameFrame)
-    local okKids, kids = pcall(function() return { plate:GetChildren() } end)
-    for _, child in ipairs(okKids and kids or {}) do
-        if child ~= gameFrame and DrawsSomething(child, OTHER_PLATE_DEPTH) then return true end
-    end
-    local function AnchoredHere(frame)
-        for i = 1, frame:GetNumPoints() do
-            if select(2, frame:GetPoint(i)) == plate then return true end
-        end
-        return false
-    end
-    local okFields, found = pcall(function()
-        for _, value in pairs(plate) do
-            if type(value) == "table" and value ~= gameFrame and type(rawget(value, 0)) == "userdata"
-                    and value.GetChildren and value.GetNumPoints then
-                local ok, here = pcall(AnchoredHere, value)
-                if ok and here and DrawsSomething(value, OTHER_PLATE_DEPTH) then return true end
-            end
-        end
-        return false
-    end)
-    return okFields and found
-end
-
--- The unit already has a nameplate drawn by the game or another add-on, so NOH never adds one (the
--- user's rule): not even when theirs is only a name, or faint behind a wall. This looks at the
--- plates themselves rather than at anyone's settings, so it follows the game's nameplate options
--- and ForeverUI's rules (Only show my target, its name lists, its plate limit) without having to
--- know them.
-local function HasShownPlate(unit)
-    local ok, plate = pcall(C_NamePlate.GetNamePlateForUnit, unit)
-    if not ok or not plate then return false end
-    -- Friendly plates in dungeons and raids are locked away from add-ons, so they can't be
-    -- looked at. The game only makes one to show it, so count it as shown.
-    if plate.IsForbidden and plate:IsForbidden() then return true end
-    if sparkles[plate] then return true end
-    local frame = rawget(plate, "UnitFrame")
-    if frame and frame.IsForbidden and frame:IsForbidden() then return true end
-    return (frame and GamePlateDrawn(frame)) or OtherPlateDrawn(plate, frame)
-end
-
 -- After the mouse leaves a unit frame (the target frame, its buffs, a raid frame), the game
 -- keeps that frame's unit as mouseover for a moment, so crossing the gap between two pieces of
 -- the interface looks like hovering the unit in the world and the plate flashes. A mouseover
@@ -755,75 +635,96 @@ local function MouseoverInWorld()
     return true
 end
 
-local function ShouldShow()
-    local inWorld = MouseoverInWorld()
-    if not db.enabled or not IsModifierHeld() or not inWorld or HasShownPlate("mouseover") then
-        return false
+-- What the mouse is revealing right now, worked out by ns.Refresh and used by MarkPlate:
+--   plate: the nameplate of the unit under the mouse in the world, or nil (it's at full opacity)
+--   reveal: hovering shows it, if it's hidden
+--   groups: the ticked groups that unit is in (key -> true); their members' nameplates show too
+--   signature: changes whenever any of that does
+local NO_HOVER = { groups = {}, signature = "" }
+local hover = NO_HOVER
+
+-- The last few units hovered in the world, for Report a Problem: whether the game had a nameplate for
+-- each, and what became of it. Kept in memory only; players aren't named.
+local recentHovers, HOVERS_KEPT = {}, 6
+local function NoteHover(now)
+    local function Ask(fn, ...)
+        local ok, value = pcall(fn, ...)
+        if not ok then return "error" end
+        if IsSecret(value) then return "secret" end
+        return value
     end
-    -- In an "Ignored" place nothing shows, groups included.
-    if not IsActive() then
-        return false
+    local guid = Ask(UnitGUID, "mouseover")
+    local entry = recentHovers[#recentHovers]
+    if not entry or entry.guid ~= guid then
+        for i = #recentHovers, 1, -1 do
+            if recentHovers[i].guid == guid then table.remove(recentHovers, i) end
+        end
+        entry = { guid = guid }
+        recentHovers[#recentHovers + 1] = entry
+        if #recentHovers > HOVERS_KEPT then table.remove(recentHovers, 1) end
     end
-    return TypeEnabled("mouseover") or PersonEnabled("mouseover") or IsTestUnit("mouseover")
+    local target = Bool(UnitIsUnit, "mouseover", "target") == true
+    local look = "none"
+    if now.plate then
+        local frame = rawget(now.plate, "UnitFrame")
+        look = frame and ("shown %s, opacity %s"):format(tostring(Ask(frame.IsVisible, frame)),
+            tostring(Ask(frame.GetEffectiveAlpha, frame))) or "no game frame"
+    end
+    -- What it was like before it was selected is the useful part, so that's kept apart.
+    entry[target and "selected" or "hovered"] = ("%s, %s %s%s: nameplate %s, hovering reveals it %s (%s)"):format(
+        tostring(SafeClassify("mouseover") or "unknown type"), tostring(Ask(UnitClassification, "mouseover")),
+        tostring(Ask(UnitCreatureType, "mouseover")), target and ", your target" or "",
+        now.plate and "exists" or "doesn't exist", tostring(now.reveal == true), look)
+end
+
+function ns.RecentHoverLines()
+    local lines = {}
+    for _, entry in ipairs(recentHovers) do
+        if entry.hovered then lines[#lines + 1] = entry.hovered end
+        if entry.selected then lines[#lines + 1] = entry.selected end
+    end
+    return lines
+end
+
+local function ReadHover()
+    local inWorld = MouseoverInWorld() -- asked every time: it keeps track of the mouse
+    if not inWorld or not IsActive() then return NO_HOVER end
+    local ok, plate = pcall(C_NamePlate.GetNamePlateForUnit, "mouseover")
+    local now = { plate = ok and plate or nil, groups = {} }
+    local parts = { tostring(now.plate) }
+    if IsModifierHeld() then
+        for _, info in ipairs(ns.RELATIONSHIPS) do
+            if db.relationships[info.key] and RELATIONSHIP_TESTS[info.key]("mouseover") then
+                now.groups[info.key] = true
+                parts[#parts + 1] = info.key
+            end
+        end
+        now.reveal = next(now.groups) ~= nil or TypeEnabled("mouseover") or IsTestUnit("mouseover")
+        if now.reveal then parts[#parts + 1] = "reveal" end
+    end
+    now.signature = table.concat(parts, " ")
+    pcall(NoteHover, now)
+    return now
 end
 
 ---------------------------------------------------------------------------
 -- Updating
 ---------------------------------------------------------------------------
 
--- Group labels under game plates. Members of ticked groups carry one whenever their plate is on
--- screen (memberLabels, kept by MarkPlate below). Hovering anyone else whose plate is already on
--- screen gives theirs one too (hoverLabelPlate), since NOH then draws no plate of its own: on the
--- same terms as NOH's own plate.
-local memberLabels = {}    -- plate -> true while it carries a member's label
-local hoverLabelPlate
-
--- How much further down a plate's label goes to stay clear of its glow: an isolating look's
--- reach (ns.IsolatePush) while the plate has a sparkle, else 0.
-local function GlowPush(plate)
-    local sparkle = sparkles[plate]
-    if not sparkle then return 0 end
-    return ns.IsolatePush(nil, sparkle.nohPad)
-end
-
-local function GameLabelWanted()
-    if not db.enabled or not IsModifierHeld() or not MouseoverInWorld() or not IsActive() then return false end
-    if not HasShownPlate("mouseover") then return false end
-    return TypeEnabled("mouseover") or PersonEnabled("mouseover")
-end
-
-local function RefreshHoverLabel(wanted)
-    local plate, text
-    if wanted then
-        text = ns.GroupLabels("mouseover")
-        local ok, found = pcall(C_NamePlate.GetNamePlateForUnit, "mouseover")
-        plate = text and ok and found or nil
-    end
-    if hoverLabelPlate and hoverLabelPlate ~= plate and not memberLabels[hoverLabelPlate] then
-        ns.Card.HideGameLabel(hoverLabelPlate)
-    end
-    hoverLabelPlate = nil
-    if plate and not memberLabels[plate] and ns.Card.ShowGameLabel(plate, text, GlowPush(plate)) then
-        hoverLabelPlate = plate
-    end
-end
-
 function ns.Refresh()
     if not db then return end
-    local show = ShouldShow()
-    if show then
-        ns.Card.ShowFor("mouseover")
-    else
-        ns.Card.Hide()
-    end
-    RefreshHoverLabel(not show and GameLabelWanted())
+    local now = ReadHover()
+    local changed = now.signature ~= hover.signature
+    hover = now
+    if changed then ns.MarkPlates() end
 end
 
 -- The on/off switch: /noh toggle, the key binding, and the Enable checkbox all use this.
 function ns.SetEnabled(on)
     db.enabled = on and true or false
-    ns.MarkPlates() -- glows, group lines and hidden plates change at once
+    ns.SyncSettings() -- the game settings NOH turned on go off and on with it
     ns.Refresh()
+    ns.MarkPlates() -- glows and hidden plates change at once
     if ns.RefreshOptions then ns.RefreshOptions() end
     if ns.RefreshMinimapButton then ns.RefreshMinimapButton() end
 end
@@ -843,11 +744,13 @@ function ns.Debug()
         ("unit under the mouse: %s (%s), type: %s, in the world: %s"):format(
             tostring(Bool(UnitExists, "mouseover")), okName and not IsSecret(name) and tostring(name) or "?",
             tostring(SafeClassify("mouseover")), tostring(MouseOverWorld())),
-        ("plate showing: %s, look: %s, unit already has a plate: %s"):format(
-            tostring(ns.Card.IsShown()), tostring(ns.Card.style), tostring(HasShownPlate("mouseover"))),
+        ("its nameplate exists: %s, hovering reveals it: %s"):format(
+            tostring(hover.plate ~= nil), tostring(hover.reveal == true)),
         "mouse is over: " .. ns.DescribeMouseFocus(),
         "ForeverUI tooltip: " .. ns.DescribeTooltip(),
+        "your target: " .. ns.DescribeTargetGlow(),
     }
+    for _, line in ipairs(ns.DescribeFriendlyPlates()) do lines[#lines + 1] = line end
     for _, line in ipairs(lines) do print(PREFIX .. line) end
 end
 
@@ -944,8 +847,24 @@ local function LoadSettings()
     saved.plateDump = nil
     -- Modifier-key overrides existed briefly; they are gone.
     saved.modifierShowsAll, saved.ignoreWithModifier = nil, nil
-    -- The group line under the plate was a choice once; it is always shown now.
+    -- The group line under the plate, and its setting, are gone.
     saved.showGroupLabels = nil
+    -- NOH draws no nameplates of its own any more, so it needs no sizes for them.
+    saved.plateSizes = nil
+    -- Which game settings NOH turned on used to be kept for one only. Friendly player nameplates count
+    -- as NOH's while Always On is ticked: unticking it has always undone them.
+    if type(saved.turnedOn) ~= "table" then
+        saved.turnedOn = {}
+        if saved.turnedOnShowAll then saved.turnedOn.nameplateShowAll = true end
+        if saved.alwaysOn or saved.onlyGroups then saved.turnedOn.nameplateShowFriendlyPlayers = true end
+    end
+    saved.turnedOnShowAll = nil
+    -- Until 2026-12-19 those were on exactly while NOH was.
+    if saved.applied == nil then saved.applied = saved.enabled ~= false and next(saved.turnedOn) ~= nil end
+    -- Ignored > Towns (anywhere resting) became Cities (the major ones).
+    if saved.disableInCity == nil then saved.disableInCity = saved.disableInTown end
+    saved.disableInTown = nil
+    saved.disableInCombat = nil -- Ignored > Combat became a combat icon for each unit type
     -- One modifier key ("NONE", "SHIFT"...) became a set of them.
     if saved.modifier ~= nil then
         if type(saved.modifiers) ~= "table" then saved.modifiers = {} end
@@ -983,6 +902,7 @@ local events = CreateFrame("Frame")
 events:RegisterEvent("ADDON_LOADED")
 events:RegisterEvent("UPDATE_MOUSEOVER_UNIT")
 events:RegisterEvent("MODIFIER_STATE_CHANGED")
+events:RegisterEvent("PLAYER_ENTERING_WORLD")
 events:RegisterEvent("PLAYER_REGEN_DISABLED")
 events:RegisterEvent("PLAYER_REGEN_ENABLED")
 events:RegisterEvent("CVAR_UPDATE") -- the colour-blind settings change the glow colours (ns.GlowColor)
@@ -1023,9 +943,11 @@ events:SetScript("OnEvent", function(_, event, arg1)
         if name:find("colorblind") and db and ns.RefreshOptions then pcall(ns.RefreshOptions) end
     else
         if event == "UPDATE_MOUSEOVER_UNIT" then mouseoverFromUI = false end
+        if event == "PLAYER_ENTERING_WORLD" then ns.SettleSettings() end
         if event == "PLAYER_REGEN_ENABLED" and db then
             if db.probeRestore and not ns.IsProbing() then ns.RestoreProbeSettings() end
             ns.RestoreOldSettings()
+            ns.SyncSettings()
         end
         ns.Refresh()
     end
@@ -1259,13 +1181,37 @@ function ns.RestoreProbeSettings() return RestoreSaved("probeRestore") end
 -- values here. If that version never got to put them back (a crash), this does, once.
 function ns.RestoreOldSettings() return RestoreSaved("trackerRestore") end
 
--- The game settings Always On needs for group members to have nameplates. NOH leaves them
--- as the player has them; while Always On is ticked and one is off, the settings page's Groups box says so and offers a
--- button that turns them on (the only place NOH changes them, and it never changes them back).
-local GLOW_CVARS = {
-    { cvar = "nameplateShowAll", name = "Always Show Nameplates" },
-    { cvar = "nameplateShowFriendlyPlayers", name = "nameplates for friendly players" },
+-- The game settings NOH's features need before there are nameplates to reveal, each with what needs
+-- it: unit types under Reveal For, "group" (Group Focus), or "any" of them. sub: one of several that
+-- together cover a type. minor: only for the game's minor units ("minus", such as many low-level
+-- animals), so it being off doesn't mean the type is (ForeverUI turns it off). NOH turns them on by itself (Sync, below) and remembers which in
+-- db.turnedOn, so it can put them back when it steps aside. Settings this client doesn't have read as
+-- nil and are skipped.
+local HOVER_SETTINGS = {
+    { cvar = "nameplateShowAll", name = "Always Show Nameplates", any = true, group = true },
+    { cvar = "nameplateShowFriendlyPlayers", name = "Friendly Player Nameplates", friendlyPlayer = true,
+      friendlyPet = true, group = true },
+    { cvar = "nameplateShowFriendlyPlayerPets", name = "nameplates for friendly pets and minions", friendlyPet = true, sub = true },
+    { cvar = "nameplateShowFriendlyPlayerMinions", name = "nameplates for friendly pets and minions", friendlyPet = true, sub = true },
+    { cvar = "nameplateShowFriendlyPlayerGuardians", name = "nameplates for friendly pets and minions", friendlyPet = true, sub = true },
+    { cvar = "nameplateShowFriendlyNpcs", name = "nameplates for friendly NPCs", friendlyNPC = true },
+    { cvar = "nameplateShowEnemies", name = "nameplates for enemies", neutralNPC = true, enemyPlayer = true,
+      enemyPet = true, enemyNPC = true },
+    { cvar = "nameplateShowEnemyMinus", name = "nameplates for minor enemies", neutralNPC = true, enemyNPC = true, minor = true },
+    { cvar = "nameplateShowEnemyPets", name = "nameplates for enemy pets and minions", enemyPet = true, sub = true },
+    { cvar = "nameplateShowEnemyMinions", name = "nameplates for enemy pets and minions", enemyPet = true, sub = true },
+    { cvar = "nameplateShowEnemyGuardians", name = "nameplates for enemy pets and minions", enemyPet = true, sub = true },
 }
+
+-- For Report a Problem: each setting's value now.
+function ns.GameSettingsLine()
+    local parts = {}
+    for _, info in ipairs(HOVER_SETTINGS) do
+        parts[#parts + 1] = info.cvar:gsub("^nameplateShow", "") .. " " .. tostring(ReadCVar(info.cvar))
+    end
+    parts[#parts + 1] = "distance " .. tostring(ReadCVar("nameplateMaxDistance"))
+    return table.concat(parts, ", ")
+end
 
 function ns.AnyGroupTicked()
     for _, info in ipairs(ns.RELATIONSHIPS) do
@@ -1274,53 +1220,302 @@ function ns.AnyGroupTicked()
     return false
 end
 
--- Only Always On needs the members' plates on screen. Without it they get NOH's plate on hover.
-local function GroupPlatesWanted()
-    return db.enabled and db.alwaysOn and ns.AnyGroupTicked()
+-- Always On only counts while a group is ticked (unticking the last one unticks it: ns.SetGroup).
+local function AlwaysOnWanted()
+    return IsActive() and db.alwaysOn and ns.AnyGroupTicked()
 end
 
--- The names of those that are off while group plates are wanted; empty if nothing is in the way.
-function ns.GlowConflicts()
+-- db.applied: the settings in db.turnedOn are on now. They're off while NOH steps aside (it's off, or
+--   the player is in an Ignored context).
+-- db.leftOff: settings the player turned off; NOH leaves them until they tick the type again or click
+--   Fix Now.
+-- db.autoUnticked: types unticked because the player turned their setting off, for Fix Now.
+local SETTLE_TIME = 1    -- seconds after a loading screen before NOH touches or watches the settings:
+                         -- the game may not know yet where you are, and ForeverUI writes its own
+local UNHIDE_DELAY = 0.3 -- seconds for the game to take nameplates away after a setting goes off
+local settledAt          -- when that time is up; nil before the first loading screen ends
+local checkAll = true    -- the next Sync turns on what's missing even if nothing else changed
+local unhideAt = 0       -- what NOH was hiding stays hidden until then
+local lastSettings = {}  -- each setting's value when last looked at
+local toldRefused = {}
+
+local function Settled()
+    return settledAt ~= nil and GetTime() >= settledAt and not probing
+        and not db.probeRestore and not db.trackerRestore
+end
+
+-- Turns on those that wanted(info) picks and that are off, and remembers it did.
+local function TurnOn(wanted)
+    local refused = {}
+    for _, info in ipairs(HOVER_SETTINGS) do
+        if wanted(info) and not db.leftOff[info.cvar] and ReadCVar(info.cvar) == "0" then
+            if WriteCVar(info.cvar, "1") then
+                db.turnedOn[info.cvar] = true
+            elseif not toldRefused[info.cvar] then
+                toldRefused[info.cvar] = true
+                refused[#refused + 1] = info.name
+            end
+        end
+        lastSettings[info.cvar] = ReadCVar(info.cvar)
+    end
+    if #refused > 0 then
+        print(PREFIX .. "|cffff6666the game didn't accept the change to " .. table.concat(refused, " and ")
+            .. ".|r Try it in the game's own nameplate options.")
+    end
+end
+
+-- Whether anything ticked needs the setting.
+local function Needed(info)
+    local group = ns.AnyGroupTicked()
+    if info.group and group then return true end
+    for _, category in ipairs(ns.CATEGORIES) do
+        if db.categories[category.key] and (info.any or info[category.key]) then return true end
+    end
+    return false
+end
+
+-- Turns the settings NOH needs on when it starts working, and puts the player's own back when it steps
+-- aside. The game refuses changes in combat, so then it waits; the timer below tries again.
+local function Sync()
+    if not Settled() or InCombatLockdown() then return end
+    local want = IsActive()
+    if want == db.applied and not (want and checkAll) then
+        checkAll = false
+        return
+    end
+    checkAll = false
+    if want then
+        db.applied = true
+        TurnOn(Needed)
+        return
+    end
+    for _, info in ipairs(HOVER_SETTINGS) do
+        if db.turnedOn[info.cvar] then
+            WriteCVar(info.cvar, "0")
+            lastSettings[info.cvar] = ReadCVar(info.cvar)
+        end
+    end
+    db.applied = false
+    unhideAt = GetTime() + UNHIDE_DELAY
+end
+
+-- How far away nameplates appear (nameplateMaxDistance), the user's design: the game's default in major
+-- cities, dungeons and raids, where the game's 40 nameplates run out, and the farthest everywhere else.
+-- The player's own comes back when NOH steps aside. While ForeverUI draws the nameplates the distance is
+-- its setting, so it's left alone. Written only when the place calls for a different one, so a change the
+-- player makes themselves lasts until then. Run by the timer below.
+local DISTANCE = { cvar = "nameplateMaxDistance", farthest = 100, fallback = 41, interval = 1 } -- 100: the top of ForeverUI's slider
+function DISTANCE.Default()
+    local getDefault = (C_CVar and C_CVar.GetCVarDefault) or GetCVarDefault
+    return tonumber(getDefault and Safe(getDefault, DISTANCE.cvar)) or DISTANCE.fallback
+end
+
+function DISTANCE.Restore()
+    local me = PlainString(Safe(UnitGUID, "player"))
+    local was = me and db.distanceWas[me]
+    DISTANCE.set = nil
+    if not was then return end
+    db.distanceWas[me] = nil
+    local now = tonumber(ReadCVar(DISTANCE.cvar))
+    if now == DISTANCE.farthest or now == DISTANCE.Default() then pcall(SetCVar, DISTANCE.cvar, tostring(was)) end
+end
+
+function DISTANCE.Update()
+    if GetTime() < (DISTANCE.nextCheck or 0) or not Settled() or InCombatLockdown() then return end
+    DISTANCE.nextCheck = GetTime() + DISTANCE.interval
+    local me, now = PlainString(Safe(UnitGUID, "player")), tonumber(ReadCVar(DISTANCE.cvar))
+    if not me or not now then return end
+    if ns.ForeverUIPlatesOn and Safe(ns.ForeverUIPlatesOn) then
+        db.distanceWas[me], DISTANCE.set = nil, nil
+        return
+    end
+    if not IsActive() then return DISTANCE.Restore() end
+    local _, instance = IsInInstance()
+    local crowded = instance == "party" or instance == "raid" or InCity()
+    local want = crowded and DISTANCE.Default() or DISTANCE.farthest
+    if want == DISTANCE.set then return end
+    -- Already at the farthest: left over from ForeverUI, most likely, so the default counts as the player's.
+    db.distanceWas[me] = db.distanceWas[me] or (now < DISTANCE.farthest and now or DISTANCE.Default())
+    DISTANCE.set = want
+    if now ~= want then pcall(SetCVar, DISTANCE.cvar, tostring(want)) end
+end
+
+-- NOH has stepped aside, but the settings it turned on aren't off yet (combat), or only just.
+local function SteppingAside()
+    return not IsActive() and (db.applied or GetTime() < unhideAt)
+end
+
+-- The game has none of a type's nameplates on: the setting over all of them is off, or every one of
+-- its sub-settings is.
+local function TypeIsOff(key)
+    local subs, subsOn = 0, 0
+    for _, info in ipairs(HOVER_SETTINGS) do
+        local value = info[key] and not info.minor and ReadCVar(info.cvar)
+        if value and info.sub then
+            subs = subs + 1
+            if value ~= "0" then subsOn = subsOn + 1 end
+        elseif value == "0" then
+            return true
+        end
+    end
+    return subs > 0 and subsOn == 0
+end
+
+-- Notices when the player (or another add-on) changes one of the settings during play: from then on
+-- it's their choice, not NOH's. Turned off, the types it covers are unticked under Reveal For, and if
+-- Group Focus needs it a chat message says so, once. Run by the timer, before Sync.
+local function WatchSettings()
+    if not Settled() or checkAll then return end
+    local lost, unticked = {}, false
+    for _, info in ipairs(HOVER_SETTINGS) do
+        local cvar = info.cvar
+        local value, last = ReadCVar(cvar), lastSettings[cvar]
+        lastSettings[cvar] = value
+        if value and last and (value == "0") ~= (last == "0") then
+            db.turnedOn[cvar] = nil
+            db.leftOff[cvar] = value == "0" or nil
+            for _, category in ipairs(ns.CATEGORIES) do
+                local key = category.key
+                if info.minor then
+                    break -- says nothing about the whole type
+                elseif info[key] and value ~= "0" then
+                    db.autoUnticked[key] = nil
+                elseif info[key] and db.categories[key] and TypeIsOff(key) then
+                    db.categories[key] = false
+                    db.autoUnticked[key] = true
+                    unticked = true
+                end
+            end
+            if value == "0" and info.group and IsActive() and ns.AnyGroupTicked() then lost[#lost + 1] = info.name end
+        end
+    end
+    if unticked and ns.RefreshOptions then ns.RefreshOptions() end
+    if #lost > 0 then
+        print(PREFIX .. "|cffffd100the game's " .. table.concat(lost, " and ") .. (#lost > 1 and " are" or " is")
+            .. " now off,|r so Group Focus can't show your groups' nameplates. To turn "
+            .. (#lost > 1 and "them" or "it") .. " back on, type /noh and click Fix Now.")
+    end
+end
+
+-- What keeps Group Focus from working: the names of the settings it needs that are off. Empty while no
+-- group is ticked, and while NOH has stepped aside (they're meant to be off then).
+-- onlyAlwaysOn: only if Always On is ticked.
+function ns.Conflicts(onlyAlwaysOn)
     local names = {}
-    if not db or not GroupPlatesWanted() then return names end
-    for _, info in ipairs(GLOW_CVARS) do
-        if ReadCVar(info.cvar) == "0" then names[#names + 1] = info.name end
+    if not db or not db.applied or not Settled() or not IsActive() or not ns.AnyGroupTicked()
+        or (onlyAlwaysOn and not db.alwaysOn) then
+        return names
+    end
+    for _, info in ipairs(HOVER_SETTINGS) do
+        if info.group and ReadCVar(info.cvar) == "0" then names[#names + 1] = info.name end
     end
     return names
 end
 
--- Says so in chat when one of them is switched off while group plates are wanted, whoever did it (the
--- game's options, a key binding, another add-on). Run by the timer below; only a change counts, so
--- nothing is said at login or when Always On is ticked. A probe's own changes are left out.
-local lastGlowCVars = {}
-local function WatchGlowCVars()
-    if probing or db.probeRestore or db.trackerRestore then return end
-    local turnedOff = {}
-    for _, info in ipairs(GLOW_CVARS) do
-        local value = ReadCVar(info.cvar)
-        local last = lastGlowCVars[info.cvar]
-        if value == "0" and last and last ~= "0" then turnedOff[#turnedOff + 1] = info.name end
-        lastGlowCVars[info.cvar] = value
-    end
-    if #turnedOff == 0 or not GroupPlatesWanted() then return end
-    print(PREFIX .. "|cffffd100the game's setting for " .. table.concat(turnedOff, " and ") .. " is now off,|r"
-        .. " so Always On can't keep your groups' nameplates showing. To turn it back on, type /noh and click"
-        .. " Fix Conflicts.")
-end
-
--- The button: turns them on for good. The game refuses in combat.
-function ns.TurnOnGamePlates()
-    if InCombatLockdown() then
-        print(PREFIX .. "the game won't change nameplate settings in combat. Try again out of combat.")
-        return
-    end
+-- The player asked for these after all, so NOH no longer leaves them off. Turned on now if NOH is
+-- working; otherwise when it next does.
+local function AskFor(wanted)
     db.trackerRestore = nil -- the player's new choice replaces anything still waiting to be put back
-    for _, info in ipairs(GLOW_CVARS) do
-        if ReadCVar(info.cvar) == "0" and not WriteCVar(info.cvar, "1") then
-            print(PREFIX .. "|cffff6666the game didn't accept the change to " .. info.name .. ".|r"
-                .. " Try it in the game's own nameplate options.")
+    for _, info in ipairs(HOVER_SETTINGS) do
+        if wanted(info) then
+            db.leftOff[info.cvar] = nil
+            toldRefused[info.cvar] = nil
         end
     end
+    if db.applied and IsActive() and not InCombatLockdown() then TurnOn(wanted) end
+end
+
+local function GroupNeeds(info) return info.group end
+
+-- The Fix Now button. The types that turning a setting off had unticked are ticked again, so the
+-- nameplates coming back stay hidden until hovered.
+function ns.FixConflicts()
+    if InCombatLockdown() then return end -- the page is locked then anyway
+    AskFor(GroupNeeds)
+    for _, info in ipairs(HOVER_SETTINGS) do
+        for key in pairs(db.categories) do
+            if info.group and info[key] and db.autoUnticked[key] and not TypeIsOff(key) then
+                db.categories[key] = true
+                db.autoUnticked[key] = nil
+            end
+        end
+    end
+    ns.MarkPlates()
+end
+
+-- A Reveal For checkbox. Ticking it turns the type's nameplates on in the game; unticking it leaves
+-- the game's settings alone.
+function ns.SetType(key, on)
+    db.categories[key] = on and true or false
+    db.autoUnticked[key] = nil
+    if on then AskFor(function(info) return info.any or info[key] end) end
+    ns.MarkPlates()
+end
+
+-- A type's combat icon. On: NOH works in combat for it.
+function ns.SetCombat(key, on)
+    db.combat[key] = on and true or false
+    ns.MarkPlates()
+end
+
+-- The Always On checkbox. Ticking it turns on the game settings it needs; unticking it leaves them.
+function ns.SetAlwaysOn(on)
+    db.alwaysOn = on and true or false
+    if db.alwaysOn then AskFor(GroupNeeds) end
+    ns.MarkPlates()
+end
+
+-- A group's checkbox. Always On can't be on with no group ticked.
+function ns.SetGroup(key, on)
+    db.relationships[key] = on and true or false
+    if not ns.AnyGroupTicked() then db.alwaysOn = false end
+    ns.MarkPlates()
+end
+
+ns.SyncSettings = Sync
+
+-- After a loading screen (PLAYER_ENTERING_WORLD).
+function ns.SettleSettings()
+    settledAt = GetTime() + SETTLE_TIME
+    lastSettings = {} -- whatever changed meanwhile wasn't a choice made during play
+    checkAll = true
+end
+
+-- /noh reset: the player's own game settings back, before NOH forgets which those were. (The page
+-- reloads next; nothing is turned on again before that.)
+function ns.ForgetTurnedOn()
+    for cvar in pairs(db.turnedOn) do WriteCVar(cvar, "0") end
+    DISTANCE.Restore()
+    db.turnedOn = {}
+    settledAt = nil
+end
+
+-- The nameplate is only out because NOH turned a game setting on: the player's own settings wouldn't
+-- show it. With only Always Show Nameplates turned on, an enemy that's fighting keeps its nameplate,
+-- as the game shows those without that setting.
+local function BroughtOut(unit)
+    local mine = db.turnedOn
+    if next(mine) == nil then return false end
+    local category = SafeClassify(unit)
+    for _, info in ipairs(HOVER_SETTINGS) do
+        if mine[info.cvar] and category and info[category]
+            and (not info.minor or PlainString(Safe(UnitClassification, unit)) == "minus") then
+            return true
+        end
+    end
+    return mine.nameplateShowAll == true
+        and not (Bool(UnitCanAttack, "player", unit) == true and Bool(UnitAffectingCombat, unit) == true)
+end
+
+-- NOH hides this unit's nameplate until it's wanted: its type is ticked, unless it's fighting and the
+-- type's combat icon is off. A unit the game won't classify is left alone.
+local function HiddenByType(unit)
+    local category = SafeClassify(unit)
+    if not category or not db.categories[category] then return false end
+    if db.combat[category] then return true end
+    local fighting = Bool(UnitAffectingCombat, unit)
+    if fighting == nil then fighting = InCombatLockdown() end -- the game won't say: go by you
+    return not fighting
 end
 
 -- While probing, every plate the probe brings out is drawn invisible (alpha 0), so switching the
@@ -1332,9 +1527,7 @@ end
 -- alpha too (ForeverUI fades plates), so a hook on SetAlpha notes the alpha they wanted and puts
 -- it back to 0, and it's reapplied every frame as well. The wanted alphas come back a moment
 -- after the settings, once the game has taken the extra plates away.
-local PROBE_UNHIDE_DELAY = 0.3
 local keepShown, hiddenAlpha = {}, {}
-function ns.IsConcealed(frame) return hiddenAlpha[frame] ~= nil end -- for HasShownPlate
 local hookedAlpha = setmetatable({}, { __mode = "k" })
 local settingZero = false
 local hider = CreateFrame("Frame")
@@ -1411,7 +1604,7 @@ local function StartHiding()
 end
 
 local function StopHiding()
-    C_Timer.After(PROBE_UNHIDE_DELAY, function()
+    C_Timer.After(UNHIDE_DELAY, function()
         hider:UnregisterEvent("NAME_PLATE_UNIT_ADDED")
         hider:Hide()
         local wanted = hiddenAlpha
@@ -1592,8 +1785,8 @@ function ns.Probe(showResults)
         print(PREFIX .. "a probe is already running.")
         return
     end
-    if testSparkle or (db.enabled and db.alwaysOn) then
-        print(PREFIX .. "turn off Always On and /noh glow to probe; they hide nameplates too.")
+    if testSparkle or db.enabled then
+        print(PREFIX .. "turn NOH and /noh glow off to probe; they hide nameplates too.")
         return
     end
     if InCombatLockdown() then
@@ -1715,7 +1908,7 @@ end
 local MARK_INTERVAL = 0.1  -- seconds between checks of the plates on screen
 
 -- The glows (ns.NewSparkle is in Card.lua) are NOH's own frames anchored to the plate (see
--- SparkleRegion for what they go round). Kept in sparkles, declared above HasShownPlate.
+-- SparkleRegion for what they go round). Kept in sparkles, declared near the top.
 local spareSparkles = {}
 
 local function ReleaseSparkle(plate)
@@ -1725,6 +1918,14 @@ local function ReleaseSparkle(plate)
     sparkles[plate] = nil
     sparkle:Hide()
     sparkle:ClearAllPoints()
+    sparkle:SetParent(UIParent)
+    for _, key in ipairs({ "foreverBounds", "barBounds" }) do -- see ForeverBounds
+        local helper = sparkle[key]
+        if helper then
+            helper.part = nil
+            helper:Hide() -- stops its OnUpdate
+        end
+    end
     spareSparkles[#spareSparkles + 1] = sparkle
 end
 
@@ -1803,6 +2004,53 @@ local function BoundsHelper(sparkle, region) -- at region's scale
     return helper
 end
 
+-- A helper round a part of ForeverUI's plate, centred on it, extra px bigger on each side. The glow
+-- isn't anchored to the part itself: ForeverUI enlarges your target's plate with SetScale, and the
+-- glow stayed the size it was (the user saw it, 2026-12-19). ForeverUI changes the size in one step,
+-- so the helper glides to it, every frame. The part itself if its size can't be read.
+local GLIDE_RATE = 18 -- per second: most of the way in about 0.15 s
+
+local function ForeverSize(part, sides) -- in UIParent's units; sides: px added at each side, in the part's
+    local width, height = Safe(part.GetWidth, part), Safe(part.GetHeight, part)
+    local scale = Safe(part.GetEffectiveScale, part)
+    if IsSecret(width) or IsSecret(height) or IsSecret(scale) or type(width) ~= "number"
+        or type(height) ~= "number" or type(scale) ~= "number" or width <= 0 or height <= 0 or scale <= 0 then
+        return nil
+    end
+    scale = scale / UIParent:GetEffectiveScale()
+    return (width + 2 * (sides or 0)) * scale, height * scale
+end
+
+local function GlideBounds(helper, elapsed)
+    local width, height = ForeverSize(helper.part, helper.sides)
+    if not width then return end
+    width, height = width + 2 * helper.extra, height + 2 * helper.extra
+    local step = elapsed and helper.width and 1 - math.exp(-GLIDE_RATE * elapsed) or 1
+    helper.width = step < 1 and helper.width + (width - helper.width) * step or width
+    helper.height = step < 1 and helper.height + (height - helper.height) * step or height
+    helper:SetSize(helper.width, helper.height)
+end
+
+-- sides: how far your target's arrows stick out at each side (ns.ForeverArrowReach).
+local function ForeverBounds(sparkle, part, key, extra, sides)
+    if not ForeverSize(part) then return part end
+    local helper = sparkle[key]
+    if not helper then
+        helper = CreateFrame("Frame", nil, UIParent)
+        helper:SetScript("OnUpdate", GlideBounds)
+        sparkle[key] = helper
+    end
+    helper.extra, helper.sides = extra or 0, sides or 0
+    if helper.part ~= part or not sparkle:IsShown() then -- newly glowing: the right size at once
+        helper.part = part
+        helper:ClearAllPoints()
+        helper:SetPoint("CENTER", part, "CENTER")
+        GlideBounds(helper)
+    end
+    helper:Show()
+    return helper
+end
+
 local function SparkleRegion(plate, sparkle)
     local fuiPlate = rawget(plate, "foreverPlate")
     if fuiPlate and Safe(fuiPlate.IsShown, fuiPlate) then return fuiPlate end
@@ -1834,23 +2082,58 @@ local function PlateHealthBar(plate)
     return nil
 end
 
--- Flames draw over everything on the plate: in the plate's own strata, above the frame level of
--- its every part we know. The other looks sit behind, in BACKGROUND.
+-- Your target's nameplate is in front of every other nameplate and its glow (the user's rule). What's
+-- drawn inside the plate (ForeverUI's frame, else the game's) is moved to a high frame level, and put
+-- back when it's no longer your target.
+local TARGET_LEVEL = 2000
+local BELOW_TARGET = 1900 -- the highest another plate's glow goes
+local raised -- { plate, frame, level it had }
+
+local function LowerTarget()
+    if not raised then return end
+    local was = raised
+    raised = nil
+    pcall(was.frame.SetFrameLevel, was.frame, was.level)
+end
+
+-- plate: your target's, or nil for none.
+local function RaiseTarget(plate)
+    local frame
+    if plate and db.enabled and not Safe(plate.IsForbidden, plate) then
+        local fuiPlate = rawget(plate, "foreverPlate")
+        frame = fuiPlate and Safe(fuiPlate.IsShown, fuiPlate) and fuiPlate or rawget(plate, "UnitFrame")
+        if frame and Safe(frame.IsForbidden, frame) then frame = nil end
+    end
+    if raised and raised.frame ~= frame then LowerTarget() end
+    if not frame then return end
+    local level = Safe(frame.GetFrameLevel, frame)
+    if IsSecret(level) or type(level) ~= "number" then return end
+    if not raised then raised = { plate = plate, frame = frame, level = level } end
+    if level ~= TARGET_LEVEL then pcall(frame.SetFrameLevel, frame, TARGET_LEVEL) end
+end
+
+-- Each glow belongs to its own unit's nameplate and is drawn at that plate's depth, just over its
+-- parts, so a plate in front of that one is in front of its glow too. It's a child of the plate: as a
+-- child of UIParent it was drawn over every plate, whatever its level. It keeps its own size and
+-- brightness rather than the plate's. Flames go higher, over everything on the plate.
 local FLAMES_ABOVE = 50 -- frame levels over the plate's highest part
 local function LayerSparkle(sparkle, plate, bar)
-    if not sparkle.style or not sparkle.style.flames then
-        sparkle:SetFrameStrata("BACKGROUND")
-        return
+    if sparkle:GetParent() ~= plate then
+        sparkle:SetParent(plate)
+        sparkle:SetIgnoreParentAlpha(true)
+        sparkle:SetIgnoreParentScale(true)
     end
-    local strata = Safe(plate.GetFrameStrata, plate)
-    if type(strata) ~= "string" or IsSecret(strata) then strata = "LOW" end
+    sparkle:SetScale(UIParent:GetEffectiveScale())
     local top = 0
-    for _, frame in ipairs({ plate, rawget(plate, "UnitFrame"), rawget(plate, "foreverPlate"), bar }) do
-        local level = frame and frame.GetFrameLevel and Safe(frame.GetFrameLevel, frame)
+    for _, frame in ipairs({ plate, rawget(plate, "UnitFrame") or plate, rawget(plate, "foreverPlate") or plate, bar }) do
+        local level = frame.GetFrameLevel and Safe(frame.GetFrameLevel, frame)
         if type(level) == "number" and not IsSecret(level) and level > top then top = level end
     end
-    sparkle:SetFrameStrata(strata)
-    sparkle:SetFrameLevel(math.min(9000, top + FLAMES_ABOVE))
+    local strata = Safe(plate.GetFrameStrata, plate)
+    if type(strata) == "string" and not IsSecret(strata) then pcall(sparkle.SetFrameStrata, sparkle, strata) end
+    local above = sparkle.style and sparkle.style.flames and FLAMES_ABOVE or 1
+    local isTarget = raised and raised.plate == plate
+    sparkle:SetFrameLevel(math.min(isTarget and 9000 or BELOW_TARGET, top + above))
 end
 
 local function ShowSparkle(plate, colors, pad)
@@ -1859,134 +2142,74 @@ local function ShowSparkle(plate, colors, pad)
         sparkle = table.remove(spareSparkles)
         if not sparkle then
             sparkle = ns.NewSparkle(UIParent)
-            sparkle:SetFrameStrata("BACKGROUND")
         end
         sparkles[plate] = sparkle
     end
     local bar = PlateHealthBar(plate)
     local region, justName = SparkleRegion(plate, sparkle)
     if justName then pad = nil end -- no selection border to clear, so your target's hugs the name too
-    sparkle:Cover(region, colors, pad, bar)
-    sparkle.nohPad = pad -- for GlowPush
+    local fuiPlate = rawget(plate, "foreverPlate")
+    local fuiShown = fuiPlate and Safe(fuiPlate.IsShown, fuiPlate)
+    if fuiShown then
+        -- Your target's wider gap goes into the helper, so it glides too.
+        local isTarget = plate == Safe(C_NamePlate.GetNamePlateForUnit, "target")
+        local helper = ForeverBounds(sparkle, fuiPlate, "foreverBounds", (pad or ns.SPARK_PAD) - ns.SPARK_PAD,
+            isTarget and ns.ForeverArrowReach(fuiPlate) or 0)
+        local onPlate = helper == fuiPlate
+        sparkle:Cover(helper, colors, onPlate and pad or nil, bar and ForeverBounds(sparkle, bar, "barBounds"))
+    else
+        sparkle:Cover(region, colors, pad, bar)
+    end
     LayerSparkle(sparkle, plate, bar)
     -- An isolating glow pushes a ForeverUI plate's cast bar and title out of its way. (The game's
     -- own plates' parts are Blizzard frames: moving them would taint, so the glow wraps them.)
-    local fuiPlate = rawget(plate, "foreverPlate")
-    if fuiPlate and Safe(fuiPlate.IsShown, fuiPlate) then
-        ns.IsolateForeverPlate(fuiPlate, ns.IsolatePush(nil, pad))
-    end
+    if fuiShown then ns.IsolateForeverPlate(fuiPlate, ns.IsolatePush(nil, pad)) end
 end
 
--- Always On: the plates of friendly players outside the ticked groups, and of friendly players'
--- pets and minions, are hidden, the way the probe hides them: the game's and ForeverUI's frames
--- inside the plate are kept at alpha 0. That's what the game's Friendly Player Nameplates setting
--- and the ones under it bring out, and Always On goes no further (the user's rule): friendly NPCs,
--- enemies, your target and your own plate are left alone. A unit with a plate has
--- no name over its head, so NOH draws the name in the plate's place.
+-- For /noh debug: your target's glow and the ForeverUI plate it goes round, in screen units.
+function ns.DescribeTargetGlow()
+    local plate = Safe(C_NamePlate.GetNamePlateForUnit, "target")
+    if not plate then return "your target has no nameplate" end
+    local function Size(frame)
+        if not frame then return "none" end
+        local width, height = Safe(frame.GetWidth, frame), Safe(frame.GetHeight, frame)
+        local scale = Safe(frame.GetEffectiveScale, frame)
+        for _, value in ipairs({ width or false, height or false, scale or false }) do
+            if IsSecret(value) then return "secret" end
+            if type(value) ~= "number" then return "unknown" end
+        end
+        return ("%.0f x %.0f (scale %.2f)"):format(width * scale, height * scale, scale)
+    end
+    local sparkle = sparkles[plate]
+    return ("glow %s, ForeverUI plate %s"):format(Size(sparkle), Size(rawget(plate, "foreverPlate")))
+end
+
+-- Nameplates NOH hides: the game's and ForeverUI's frames inside the plate are kept at alpha 0, the way
+-- the probe does it. Its name is hidden with it: in the game, a unit with a nameplate has no name over its
+-- head, and NOH follows that (the user's rule, SPEC.md 2.11).
 local hiddenPlates = {}             -- plate -> true while its unit is hidden
-local nameLabels, spareNames = {}, {} -- plate -> the name in its place
 
--- Never in dungeons and raids (friendly plates are locked there), or while a probe hides plates.
+-- NOH is working (or stepping aside: its game settings aren't off yet), and no probe is running.
 local function HidingPossible()
-    if not db.enabled or probing or hider:IsShown() then return false end
-    local _, instanceType = IsInInstance()
-    return instanceType ~= "party" and instanceType ~= "raid"
+    return (IsActive() or SteppingAside()) and not probing and not hider:IsShown()
 end
 
+-- Always On is hiding others: only while the game's Friendly Player Nameplates is on; off, there's
+-- nothing of it to hide.
 local function HidingWanted()
-    return db.alwaysOn and ns.AnyGroupTicked() and HidingPossible()
+    return AlwaysOnWanted() and ReadCVar("nameplateShowFriendlyPlayers") ~= "0" and HidingPossible()
 end
 
--- /noh glow only (the user's choice, 2026-12-19): with Always Show Nameplates off the game still
--- shows a few friendly plates for no known reason. It doesn't say which, so it's every friendly
--- one but your target's and your own, while neither you nor its unit is in combat (the game may
--- show those on purpose).
-local function StrayPlatesHidden()
-    return TestOnHover() and HidingPossible() and not InCombatLockdown()
-        and Bool(UnitAffectingCombat, "player") ~= true
-end
-
--- The game is set to show this kind of friendly unit's name over its head (true when it won't say).
-local function NameWanted(unit)
-    local function NotOff(cvar) return ReadCVar(cvar) ~= "0" end
-    if Bool(UnitIsPlayer, unit) == true then return NotOff("UnitNameFriendlyPlayerName") end
-    if Bool(UnitPlayerControlled, unit) == true then return NotOff("UnitNameFriendlyPetName") end
-    return ReadCVar("UnitNameNPC") == "1" or NotOff("UnitNameFriendlySpecialNPCName")
-end
-
--- Friendly players in their class colour, everyone else in the game's friend-or-foe colour.
-local function ColorName(text, unit)
-    if IsFriendlyPlayer(unit) then
-        local ok, _, classFile = pcall(UnitClass, unit)
-        local color = ok and PlainString(classFile) and RAID_CLASS_COLORS and RAID_CLASS_COLORS[classFile]
-        if color then
-            text:SetTextColor(color.r, color.g, color.b)
-            return
-        end
-    end
-    if not pcall(function() text:SetTextColor(UnitSelectionColor(unit, true)) end) then
-        text:SetTextColor(1, 1, 1)
-    end
-end
-
-local function ReleaseName(plate)
-    local label = nameLabels[plate]
-    if not label then return end
-    nameLabels[plate] = nil
-    label:Hide()
-    label:ClearAllPoints()
-    spareNames[#spareNames + 1] = label
-end
-
--- The name's font and size are those of the game plate's own name, at that plate's scale. Its own
--- frame, anchored to the plate (nothing is written onto the game's frames).
-local function ShowName(plate, unit)
-    local label = nameLabels[plate]
-    if not label then
-        label = table.remove(spareNames)
-        if not label then
-            label = CreateFrame("Frame", nil, UIParent)
-            label:SetFrameStrata("BACKGROUND")
-            label:SetSize(1, 1)
-            label:EnableMouse(false)
-            label.text = label:CreateFontString(nil, "OVERLAY")
-            label.text:SetPoint("CENTER")
-        end
-        nameLabels[plate] = label
-        label:SetPoint("CENTER", plate, "CENTER")
-        label.text:SetFontObject(rawget(_G, "SystemFont_NamePlate_Outlined") or GameFontNormalSmall)
-        local unitFrame = rawget(plate, "UnitFrame")
-        local gameName = unitFrame and rawget(unitFrame, "name")
-        if gameName then
-            pcall(function()
-                local file, size, flags = gameName:GetFont()
-                if file and size > 0 then label.text:SetFont(file, size, flags) end
-            end)
-        end
-        local source = gameName or unitFrame or plate
-        local scale = source.GetEffectiveScale and Safe(source.GetEffectiveScale, source)
-        local plain = type(scale) == "number" and not IsSecret(scale) and scale > 0
-        label:SetScale(plain and scale / UIParent:GetEffectiveScale() or 1)
-    end
-    if not pcall(function() label.text:SetText(UnitName(unit)) end) then label.text:SetText("") end
-    ColorName(label.text, unit)
-    -- Fades with the plate (behind walls).
-    if not pcall(function() label:SetAlpha(plate:GetAlpha()) end) then label:SetAlpha(1) end
-    label:Show()
-end
-
-local function ConcealPlate(plate, unit)
+local function ConcealPlate(plate)
     hiddenPlates[plate] = true
     HideFrame(rawget(plate, "UnitFrame"))
     HideFrame(rawget(plate, "foreverPlate"))
-    if NameWanted(unit) then ShowName(plate, unit) else ReleaseName(plate) end
 end
 
 -- Asks the frames rather than hiddenPlates: the game can move a hidden frame to another plate.
 local function RevealPlate(plate)
     if probing or hider:IsShown() then return end
     hiddenPlates[plate] = nil
-    ReleaseName(plate)
     UnhideFrame(rawget(plate, "UnitFrame"))
     UnhideFrame(rawget(plate, "foreverPlate"))
 end
@@ -2000,10 +2223,86 @@ local function KeepConcealed()
     end
 end
 
+-- Nameplates kept at full opacity, however much the game or ForeverUI fades them: the one under the
+-- mouse, and any that show because of hovering. The game fades the base plate, so what's drawn inside
+-- it stops following that; ForeverUI fades its own plate. Both are put back afterwards.
+local solidFrames = {} -- plate -> the frame kept opaque
+local solidAlpha = {}  -- that frame -> the alpha its owner wants for it
+local settingSolid = false
+local hookedSolid = setmetatable({}, { __mode = "k" })
+
+local function SetSolid(frame)
+    settingSolid = true
+    pcall(frame.SetAlpha, frame, 1)
+    settingSolid = false
+end
+
+local function ReleaseSolid(plate)
+    local frame = solidFrames[plate]
+    if not frame then return end
+    local alpha = solidAlpha[frame]
+    solidFrames[plate], solidAlpha[frame] = nil, nil
+    if frame.SetIgnoreParentAlpha then pcall(frame.SetIgnoreParentAlpha, frame, false) end
+    pcall(frame.SetAlpha, frame, alpha)
+end
+
+local function KeepSolid(plate)
+    local fuiPlate = rawget(plate, "foreverPlate")
+    -- With ForeverUI's plate showing, the game's own is meant to stay invisible.
+    local frame = fuiPlate and Safe(fuiPlate.IsShown, fuiPlate) and fuiPlate or rawget(plate, "UnitFrame")
+    if frame and Safe(frame.IsForbidden, frame) then frame = nil end
+    if frame == solidFrames[plate] then return end
+    ReleaseSolid(plate)
+    if not frame then return end
+    if not hookedSolid[frame] then
+        hookedSolid[frame] = true
+        pcall(hooksecurefunc, frame, "SetAlpha", function(self, alpha)
+            if settingSolid or solidAlpha[self] == nil then return end
+            solidAlpha[self] = alpha
+            SetSolid(self)
+        end)
+    end
+    local ok, alpha = pcall(frame.GetAlpha, frame)
+    if not ok then alpha = 1 end -- (a secret alpha can be put back, but not tested)
+    solidFrames[plate], solidAlpha[frame] = frame, alpha
+    if frame.SetIgnoreParentAlpha then pcall(frame.SetIgnoreParentAlpha, frame, true) end
+    SetSolid(frame)
+end
+
+-- ForeverUI hides some plates by its own rules (Only show my target, its lists, its plate limit).
+-- Those rules don't apply to a nameplate that hovering or Always On shows, so while a plate is in
+-- forced, ForeverUI is told to show it.
+local forced = {} -- ForeverUI plate -> true
+local wrappedModule
+local function ForceForever(plate, on)
+    local fuiPlate = rawget(plate, "foreverPlate")
+    if not fuiPlate or (not on and not forced[fuiPlate]) then return end
+    local module = ns.ForeverUINameplates()
+    if not module then
+        forced[fuiPlate] = nil
+        return
+    end
+    if wrappedModule ~= module and type(module.ShouldShow) == "function" then
+        wrappedModule = module
+        local original = module.ShouldShow
+        module.ShouldShow = function(unit, ...)
+            for frame in pairs(forced) do
+                if unit and rawget(frame, "unit") == unit then return true, "Nameplates on Hover" end
+            end
+            return original(unit, ...)
+        end
+    end
+    local was = forced[fuiPlate]
+    forced[fuiPlate] = on and true or nil
+    -- Asked again if ForeverUI's plate limit has hidden it since.
+    if rawget(fuiPlate, "unit") and (on ~= (was or false) or (on and Safe(fuiPlate.IsShown, fuiPlate) == false)) then
+        pcall(module.Update, fuiPlate)
+    end
+end
+
 local function RevealAll()
     if probing or hider:IsShown() then return end
     for plate in pairs(hiddenPlates) do RevealPlate(plate) end
-    for plate in pairs(nameLabels) do ReleaseName(plate) end
     while next(hiddenAlpha) do UnhideFrame((next(hiddenAlpha))) end
 end
 
@@ -2017,7 +2316,8 @@ local function Situation()
         self = Safe(C_NamePlate.GetNamePlateForUnit, "player"),
         subgroup = {},
         hiding = HidingWanted(),
-        hidingStrays = StrayPlatesHidden(),
+        active = IsActive(),
+        canHide = HidingPossible(),
     }
     for i = 1, 4 do
         local plate = Safe(C_NamePlate.GetNamePlateForUnit, "party" .. i)
@@ -2039,51 +2339,56 @@ local function PlateOnScreen(plate)
     return false
 end
 
-local function ReleaseMemberLabel(plate)
-    if not memberLabels[plate] then return end
-    memberLabels[plate] = nil
-    -- The hovered plate's label is ns.Refresh's to look after.
-    if plate ~= hoverLabelPlate then ns.Card.HideGameLabel(plate) end
-end
-
-local function UnmarkPlate(plate)
-    ReleaseSparkle(plate)
-    ReleaseMemberLabel(plate)
-end
-
--- Gives a plate the glow and group line it should have right now, or takes them away. Never your
--- own plate. Plates picked by /noh glow get the preview's, as your target would.
+-- Decides whether a plate shows, and gives it the glow it should have, or takes it away. Never your own
+-- plate. Plates picked by /noh glow count as a group member's, with the preview's glow.
 local function MarkPlate(plate, now)
     if not plate or Safe(plate.IsForbidden, plate) then return end
     local unit = plate == now.target and "target" or PlateUnit(plate)
     local test = testSparkle and testPlates[plate]
     if not unit then
-        UnmarkPlate(plate)
+        ReleaseSolid(plate)
+        ReleaseSparkle(plate)
         return
     end
-    local wanted = test or (db.enabled and plate ~= now.self and Bool(UnitIsPlayer, unit) == true)
+    local own = plate == now.self
+    local isPlayer = Bool(UnitIsPlayer, unit) == true
+    local wanted = test or (db.enabled and not own and isPlayer)
     local function Member(key)
+        if testSparkle then return false end -- only the test's picks, so their number is the one asked for
         return (key == "party" and now.subgroup[plate]) or RELATIONSHIP_TESTS[key](unit)
     end
-    -- In a ticked group (or picked by /noh glow).
-    local member = test
+    local member = test          -- in a ticked group
+    local revealed = hover.plate == plate and hover.reveal -- hovering it, or someone in its group
     if wanted then
         for _, info in ipairs(ns.RELATIONSHIPS) do
-            member = member or (db.relationships[info.key] and Member(info.key))
+            if db.relationships[info.key] and Member(info.key) then
+                member = true
+                revealed = revealed or hover.groups[info.key]
+            end
         end
     end
-    local hide = (now.hiding and not member
-            and (Bool(UnitIsPlayer, unit) == true or Bool(UnitPlayerControlled, unit) == true))
-        or (now.hidingStrays and Bool(UnitAffectingCombat, unit) ~= true)
-    if hide and plate ~= now.target and plate ~= now.self
-            and Bool(UnitIsFriend, "player", unit) == true then
-        UnmarkPlate(plate)
-        ConcealPlate(plate, unit)
+    local always = now.hiding and member
+    local hide = false
+    if now.canHide and not own and plate ~= now.target and not revealed and not always then
+        local friendlyPerson = (isPlayer or Bool(UnitPlayerControlled, unit) == true)
+            and Bool(UnitIsFriend, "player", unit) == true
+        if now.active then
+            hide = (now.hiding and friendlyPerson) or HiddenByType(unit)
+        else
+            hide = BroughtOut(unit) -- stepping aside: only what the player's own settings wouldn't show
+        end
+    end
+    if not own then ForceForever(plate, (revealed or always) and true or false) end
+    if hide then
+        ReleaseSolid(plate)
+        ReleaseSparkle(plate)
+        ConcealPlate(plate)
         return
     end
     RevealPlate(plate)
+    if not own and (revealed or hover.plate == plate) then KeepSolid(plate) else ReleaseSolid(plate) end
     if not wanted or not PlateOnScreen(plate) then
-        UnmarkPlate(plate)
+        ReleaseSparkle(plate)
         return
     end
     local colors = ns.SparkleColors(unit, Member)
@@ -2092,45 +2397,90 @@ local function MarkPlate(plate, now)
     else
         ReleaseSparkle(plate)
     end
-    -- After the glow, so the line knows how far to clear it.
-    if member and ns.Card.ShowGameLabel(plate, ns.GroupLabels(unit), GlowPush(plate)) then
-        memberLabels[plate] = true
-    else
-        ReleaseMemberLabel(plate)
-    end
 end
 
--- Keeps /noh glow's pick at testCount friendly players with a plate on screen (fewer if there
--- aren't that many). A pick lasts until its plate goes; then someone else is picked at random.
+-- For /noh debug: what decides whether friendly players show a nameplate, a name or nothing.
+function ns.DescribeFriendlyPlates()
+    local settings = {}
+    for _, cvar in ipairs({ "nameplateShowAll", "nameplateShowFriendlyPlayers", "nameplateShowOnlyNameForFriendlyPlayerUnits",
+        "UnitNameFriendlyPlayerName", "nameplateShowFriendlyNpcs" }) do
+        settings[#settings + 1] = cvar .. " " .. tostring(ReadCVar(cvar))
+    end
+    local all, players, hidden, forever, game = 0, 0, 0, 0, 0
+    local glowing, picks, groups, subgroup = 0, 0, {}, Situation().subgroup
+    for _ in pairs(sparkles) do glowing = glowing + 1 end
+    for _ in pairs(testPlates) do picks = picks + 1 end
+    for _, plate in ipairs(Safe(C_NamePlate.GetNamePlates) or {}) do
+        all = all + 1
+        if not Safe(plate.IsForbidden, plate) and IsFriendlyPlayer(PlateUnit(plate)) then
+            players = players + 1
+            for _, info in ipairs(ns.RELATIONSHIPS) do
+                if (info.key == "party" and subgroup[plate]) or RELATIONSHIP_TESTS[info.key](PlateUnit(plate)) then
+                    groups[info.key] = (groups[info.key] or 0) + 1
+                end
+            end
+            if hiddenPlates[plate] then hidden = hidden + 1 end
+            if CanBeSeen(rawget(plate, "foreverPlate")) then forever = forever + 1 end
+            if CanBeSeen(rawget(plate, "UnitFrame")) then game = game + 1 end
+        end
+    end
+    return {
+        "game settings: " .. table.concat(settings, ", "),
+        ("Always On and Hide Others: %s (hiding others now: %s), turned on by NOH: %s (on now: %s), left off: %s"):format(
+            tostring(db.alwaysOn), tostring(HidingWanted()), Describe(db.turnedOn, 1), tostring(db.applied),
+            Describe(db.leftOff, 1)),
+        ("nameplates: %d, friendly players %d (hidden by NOH %d; showing: ForeverUI %d, game %d)"):format(
+            all, players, hidden, forever, game),
+        ("glowing: %d, picked by /noh glow %d; nearby friends %d, guild %d, party %d"):format(
+            glowing, picks, groups.friends or 0, groups.guild or 0, groups.party or 0),
+    }
+end
+
+-- /noh glow 5 picks five friendly players with a plate on screen, at random, and keeps those five until
+-- it's typed again (the user's rule): someone who leaves is never replaced, and glows again when they're
+-- back. With fewer about, people who arrive are picked until there have been five. It remembers people,
+-- not plates.
 local TEST_COUNT = 5 -- when /noh glow is given no number
 local testCount = TEST_COUNT
+local testPeople, testPeopleCount = {}, 0 -- who was picked (see TestPerson) -> true, and how many so far
+
+-- Who a plate is for: their GUID, or the plate itself if the game keeps that secret (then they're
+-- forgotten when the plate goes).
+local function TestPerson(plate, unit)
+    local guid = Safe(UnitGUID, unit)
+    if IsSecret(guid) or type(guid) ~= "string" then return plate end
+    return guid
+end
+
 local function PickTestPlates()
-    local picked, count, others = {}, 0, {}
-    if db.enabled and testSparkle and not TestOnHover() then -- nothing glows while NOH is off
+    local picked, others = {}, {}
+    if db.enabled and testSparkle then -- nothing glows while NOH is off
         for _, plate in ipairs(Safe(C_NamePlate.GetNamePlates) or {}) do
-            if not Safe(plate.IsForbidden, plate) and IsFriendlyPlayer(PlateUnit(plate)) then
-                if testPlates[plate] then
+            local unit = not Safe(plate.IsForbidden, plate) and PlateUnit(plate)
+            if unit and IsFriendlyPlayer(unit) then
+                local person = TestPerson(plate, unit)
+                if testPeople[person] then
                     picked[plate] = true
-                    count = count + 1
                 elseif hiddenPlates[plate] or PlateOnScreen(plate) then
-                    others[#others + 1] = plate
+                    others[#others + 1] = { plate = plate, person = person }
                 end
             end
         end
-        while count < testCount and #others > 0 do
-            picked[table.remove(others, math.random(#others))] = true
-            count = count + 1
+        while testPeopleCount < testCount and #others > 0 do
+            local new = table.remove(others, math.random(#others))
+            testPeopleCount = testPeopleCount + 1
+            testPeople[new.person] = true
+            picked[new.plate] = true
         end
     end
     testPlates = picked
-    return count
 end
 
 local function MarkPlates()
     PickTestPlates()
     local now, onScreen = Situation(), {}
-    ns.Card.NotePlateSizes()
-    if not now.hiding and not now.hidingStrays then RevealAll() end
+    if not now.canHide then RevealAll() end
+    RaiseTarget(now.target ~= now.self and now.target or nil)
     for _, plate in ipairs(Safe(C_NamePlate.GetNamePlates) or {}) do
         onScreen[plate] = true
         MarkPlate(plate, now)
@@ -2139,31 +2489,27 @@ local function MarkPlates()
     for plate in pairs(sparkles) do
         if not onScreen[plate] then ReleaseSparkle(plate) end
     end
-    for plate in pairs(memberLabels) do
-        if not onScreen[plate] then ReleaseMemberLabel(plate) end
-    end
     for plate in pairs(hiddenPlates) do
-        if not onScreen[plate] then
-            hiddenPlates[plate] = nil
-            ReleaseName(plate)
-        end
+        if not onScreen[plate] then hiddenPlates[plate] = nil end
+    end
+    for plate in pairs(solidFrames) do
+        if not onScreen[plate] then ReleaseSolid(plate) end
     end
 end
 
 ns.MarkPlates = MarkPlates
 
 -- Turns /noh glow on or off. With a number it turns on (or stays on) with a fresh pick of that
--- many; 0 turns it off. Returns whether it is now on, how many players it picked, how many it
--- is after, and whether it shows on hover instead (TestOnHover).
+-- many; 0 turns it off. Returns whether it is now on, how many players it picked, and how many it
+-- is after.
 function ns.ToggleTestSparkle(number)
     if number then testSparkle = number > 0 else testSparkle = not testSparkle end
     testCount = number or TEST_COUNT
-    testPlates = {}
+    testPlates, testPeople, testPeopleCount = {}, {}, 0
     if db then MarkPlates() end
-    ns.Refresh() -- the cursor plate
     local count = 0
     for _ in pairs(testPlates) do count = count + 1 end
-    return testSparkle, count, testCount, TestOnHover()
+    return testSparkle, count, testCount
 end
 
 -- The events mark a plate as soon as it appears, and clear it before the game hands it to someone
@@ -2171,18 +2517,28 @@ end
 local marker = CreateFrame("Frame")
 marker:RegisterEvent("NAME_PLATE_UNIT_ADDED")
 marker:RegisterEvent("NAME_PLATE_UNIT_REMOVED")
+marker:RegisterEvent("PLAYER_TARGET_CHANGED") -- so the glow follows the plate's new size at once
 marker:SetScript("OnEvent", function(_, event, unit)
+    if event == "PLAYER_TARGET_CHANGED" then
+        if db then MarkPlates() end
+        return
+    end
     local plate = db and Safe(C_NamePlate.GetNamePlateForUnit, unit)
     if not plate then return end
     if event == "NAME_PLATE_UNIT_ADDED" then
         MarkPlate(plate, Situation())
     else
+        if hover.plate == plate then hover = NO_HOVER end
+        if raised and raised.plate == plate then LowerTarget() end
+        ReleaseSolid(plate)
+        local fuiPlate = rawget(plate, "foreverPlate")
+        if fuiPlate then forced[fuiPlate] = nil end
         testPlates[plate] = nil -- the next unit to get this plate wasn't picked
-        UnmarkPlate(plate)
+        testPeople[plate] = nil -- only there if the game kept their GUID secret
+        ReleaseSparkle(plate)
         -- Its frames stay hidden (OnSetAlpha) until the game hands them to someone, and
         -- MarkPlate decides again.
         hiddenPlates[plate] = nil
-        ReleaseName(plate)
     end
 end)
 
@@ -2192,6 +2548,9 @@ marker:SetScript("OnUpdate", function(_, elapsed)
     sinceMark = sinceMark + elapsed
     if sinceMark < MARK_INTERVAL or not db then return end
     sinceMark = 0
-    WatchGlowCVars()
+    WatchSettings()
+    Sync()
+    DISTANCE.Update()
+    if ns.RefreshMinimapWarning then ns.RefreshMinimapWarning() end
     MarkPlates()
 end)

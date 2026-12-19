@@ -451,8 +451,7 @@ end
 
 -- Marching sparks keep the hover glow's spacing on every plate. The cursor plate's ring (density
 -- "lead") has the look's usual count and notes the gap between its sparks, in screen pixels, for
--- each look; the rings round game plates (density "follow": your target's, revealed plates) take
--- as many sparks as fit their own size at that gap, so a bigger plate gets more sparks of the
+-- each look; the rings round game plates (density "follow") take as many sparks as fit their own size at that gap, so a bigger plate gets more sparks of the
 -- same size, not wider gaps. Until the first hover there's no gap to copy, and they keep the
 -- usual count. The settings page's previews always keep it.
 local hoverSpacing = {}       -- look key -> px between sparks on the cursor plate
@@ -1217,17 +1216,35 @@ local fuiPlate
 
 local function always() return true, "Nameplates on Hover" end
 
+-- ForeverUI's plates over heads sit on the game's plate frames and take on their scale, so the
+-- cursor one sits on a frame given that scale: the hovered unit's own plate's, else the last seen
+-- (db.plateSizes.base, kept by NotePlateSizes).
+local fuiHolder = CreateFrame("Frame", nil, holder)
+fuiHolder:SetPoint("BOTTOM")
+fuiHolder:SetSize(1, 1)
+local function FitForeverUI(unit)
+    local ok, plate = pcall(C_NamePlate.GetNamePlateForUnit, unit)
+    local scale
+    if ok and plate and not (plate.IsForbidden and plate:IsForbidden()) then
+        local okScale, value = pcall(plate.GetEffectiveScale, plate)
+        scale = okScale and PlainNumber(value)
+    end
+    if not scale or scale <= 0 then scale = ns.db and ns.db.plateSizes and ns.db.plateSizes.base end
+    fuiHolder:SetScale(scale and scale / UIParent:GetEffectiveScale() or 1)
+end
+
 -- Draws the hovered unit with ForeverUI's own code. Its "who gets a plate" rules are about the
 -- plates over heads, so they are skipped for this one: you asked for it by hovering.
 local function ShowForeverUI(unit)
     local module = ForeverUINameplates()
     if not module then return false end
     if not fuiPlate then
-        local ok, plate = pcall(module.Build, holder)
+        local ok, plate = pcall(module.Build, fuiHolder)
         if not ok or not plate then return false end
         fuiPlate = plate
-        plate:SetPoint("BOTTOM", holder, "BOTTOM")
+        plate:SetPoint("BOTTOM", fuiHolder, "BOTTOM")
     end
+    FitForeverUI(unit)
     fuiPlate.unit = unit
     local original = module.ShouldShow
     module.ShouldShow = always
@@ -1486,25 +1503,118 @@ local function UpdateLevel(unit)
     end
 end
 
--- Draw at the size the game's own plates are drawn at right now (they follow the game's
--- nameplate size setting); 1 when there is no plate to measure.
-local lastScale = 1
-local function PlateScale()
+-- The size the game draws its own plates at, measured from real ones: the bar's width and height,
+-- the name's font size, and the scale they're drawn at (the bar's effective scale). The game can
+-- size friends, enemies, players and NPCs differently, so each kind keeps its own, in
+-- db.plateSizes, so hovering matches even when no game plate is on screen.
+local SIZE_CHECK = 1 -- seconds between looks at the plates on screen
+local lastSizeCheck
+
+local function PlateKind(unit)
+    return (ns.Bool(UnitIsFriend, "player", unit) == true and "friendly" or "other")
+        .. (ns.Bool(UnitIsPlayer, unit) == true and "Player" or "NPC")
+end
+
+local function Positive(object, method)
+    local ok, value = pcall(function() return object[method](object) end)
+    value = ok and PlainNumber(value)
+    return value and value > 0 and value or nil
+end
+
+-- One plate's size, or nil if it has no bar showing or the game won't say. A plate NOH has made
+-- invisible (Always On) still has its size.
+local function MeasurePlate(plate)
+    local frame = rawget(plate, "UnitFrame")
+    if not frame or (frame.IsForbidden and frame:IsForbidden()) then return nil end
+    local container = rawget(frame, "HealthBarsContainer")
+    local bar = rawget(frame, "healthBar") or (container and rawget(container, "healthBar"))
+    if not bar or ns.Bool(bar.IsShown, bar) ~= true then return nil end
+    local size = { scale = Positive(bar, "GetEffectiveScale"), width = Positive(bar, "GetWidth"),
+        height = Positive(bar, "GetHeight") }
+    if not (size.scale and size.width and size.height) then return nil end
+    local gameName = rawget(frame, "name")
+    if gameName then
+        local ok, _, fontSize = pcall(gameName.GetFont, gameName)
+        fontSize = ok and PlainNumber(fontSize)
+        local nameScale = Positive(gameName, "GetEffectiveScale")
+        if fontSize and fontSize > 0 then
+            size.font = fontSize * (Positive(gameName, "GetTextScale") or 1) * (nameScale or size.scale) / size.scale
+        end
+    end
+    return size
+end
+
+-- Remembers the size of each kind of plate on screen: the biggest of its kind, since the game
+-- draws minor units smaller. Your target's is drawn bigger, so it only counts while there is
+-- nothing better. Called from Core.lua's check of the plates.
+local function NotePlateSizes(target)
+    local now = GetTime()
+    if not ns.db or (lastSizeCheck and now - lastSizeCheck < SIZE_CHECK) then return end
+    lastSizeCheck = now
+    local sizes = type(ns.db.plateSizes) == "table" and ns.db.plateSizes or {}
+    ns.db.plateSizes = sizes
+    local found = {}
     for _, plate in ipairs(C_NamePlate.GetNamePlates() or {}) do
-        local frame = rawget(plate, "UnitFrame")
-        if frame and not (frame.IsForbidden and frame:IsForbidden()) then
-            local ok, scale = pcall(frame.GetEffectiveScale, frame)
-            if ok and PlainNumber(scale) and scale > 0 then
-                lastScale = scale / UIParent:GetEffectiveScale()
-                break
+        local frame = not (plate.IsForbidden and plate:IsForbidden()) and rawget(plate, "UnitFrame")
+        local unit = frame and (rawget(plate, "namePlateUnitToken")
+            or not (frame.IsForbidden and frame:IsForbidden()) and rawget(frame, "unit"))
+        if frame and (plate ~= target or not sizes.base) then
+            sizes.base = Positive(plate, "GetEffectiveScale") or sizes.base
+        end
+        local size = unit and MeasurePlate(plate)
+        if size then
+            local kind = PlateKind(unit)
+            local best = found[kind]
+            size.target = plate == target or nil
+            if not best or (best.target and not size.target)
+                or (best.target == size.target and size.width * size.scale > best.width * best.scale) then
+                found[kind] = size
             end
         end
     end
-    return lastScale
+    for kind, size in pairs(found) do
+        local saved = sizes[kind]
+        if not size.target or type(saved) ~= "table" or saved.target then sizes[kind] = size end
+    end
+end
+
+-- The size for this unit's plate: its own game plate's if it has one (invisible or not), else the
+-- last seen of its kind, else of the nearest kind; nil if none was ever seen.
+local KIND_ORDER = {
+    friendlyPlayer = { "friendlyPlayer", "friendlyNPC", "otherPlayer", "otherNPC" },
+    friendlyNPC = { "friendlyNPC", "friendlyPlayer", "otherNPC", "otherPlayer" },
+    otherPlayer = { "otherPlayer", "otherNPC", "friendlyPlayer", "friendlyNPC" },
+    otherNPC = { "otherNPC", "otherPlayer", "friendlyNPC", "friendlyPlayer" },
+}
+local function PlateSize(unit)
+    local ok, plate = pcall(C_NamePlate.GetNamePlateForUnit, unit)
+    local size = ok and plate and not (plate.IsForbidden and plate:IsForbidden()) and MeasurePlate(plate)
+    if size then return size end
+    local sizes = ns.db and ns.db.plateSizes
+    if type(sizes) ~= "table" then return nil end
+    for _, kind in ipairs(KIND_ORDER[PlateKind(unit)]) do
+        if type(sizes[kind]) == "table" then return sizes[kind] end
+    end
+end
+
+-- Sizes the cursor plate to match; the recorded sizes at normal scale if there's nothing to match.
+local function FitToGame(unit)
+    local size = PlateSize(unit) or {}
+    local width, height = size.width or BAR_WIDTH, size.height or BAR_HEIGHT
+    blizzard:SetScale(size.scale and size.scale / UIParent:GetEffectiveScale() or 1)
+    health:SetSize(width, height)
+    healthBg:SetSize(width + BAR_BG_WIDTH - BAR_WIDTH - BG_SHRINK, height + BAR_BG_HEIGHT - BAR_HEIGHT - BG_SHRINK)
+    cast:SetWidth(width)
+    Font(name, "SystemFont_NamePlate_Outlined", "GameFontNormalSmall")
+    if size.font then
+        local file, _, flags = name:GetFont()
+        if file then pcall(name.SetFont, name, file, size.font, flags) end
+    end
+    return width, height
 end
 
 local function ShowBlizzard(unit)
-    blizzard:SetScale(PlateScale())
+    local barWidth, barHeight = FitToGame(unit)
 
     local isPlayer = ns.Bool(UnitIsPlayer, unit) == true
     local isFriend = ns.Bool(UnitIsFriend, "player", unit) == true
@@ -1554,11 +1664,11 @@ local function ShowBlizzard(unit)
         cast:Hide()
     end
 
-    local width = BAR_BG_WIDTH + LEVEL_WIDTH * 2 + 14
+    local width = barWidth + BAR_BG_WIDTH - BAR_WIDTH + LEVEL_WIDTH * 2 + 14
     name:SetWidth(width)
     local total = name:GetStringHeight()
     if not nameOnly then
-        total = total + 6 + BAR_HEIGHT + (BAR_BG_HEIGHT - BAR_HEIGHT) / 2
+        total = total + 6 + barHeight + (BAR_BG_HEIGHT - BAR_HEIGHT) / 2
         if cast:IsShown() then total = total + 7 + castPush + CAST_HEIGHT + 1 + cast.text:GetStringHeight() end
     end
     blizzard:SetSize(width, total)
@@ -1588,9 +1698,9 @@ local function PlaceGroupLabel(text, style, blizzardHeight)
         -- Below anything ForeverUI hangs under its plate (an NPC title, the cast bar).
         local below = 2 + castPush -- clear of an isolating glow (castPush is its reach)
         local title = rawget(fuiPlate, "title")
-        if title and title:IsShown() then below = math.max(below, title:GetStringHeight() + 3 + castPush) end
+        if title and title:IsShown() then below = math.max(below, title:GetStringHeight() * fuiHolder:GetScale() + 3 + castPush) end
         local castBar = rawget(fuiPlate, "cast")
-        if castBar and castBar:IsShown() then below = math.max(below, castBar:GetHeight() + 6 + castPush) end
+        if castBar and castBar:IsShown() then below = math.max(below, castBar:GetHeight() * fuiHolder:GetScale() + 6 + castPush) end
         groupLabel:SetPoint("TOP", fuiPlate, "BOTTOM", 0, -below)
     else
         -- The plate is drawn at the game's plate scale; the label at normal size. Without a cast
@@ -1610,7 +1720,7 @@ end
 -- Used by Core.lua
 ---------------------------------------------------------------------------
 
-ns.Card = {}
+ns.Card = { NotePlateSizes = NotePlateSizes }
 
 function ns.Card.ShowFor(unit)
     local labels = ns.GroupLabels(unit)
@@ -1653,9 +1763,9 @@ function ns.Card.Hide()
     holder:Hide()
 end
 
--- The same label under game plates (the game's or ForeverUI's): every plate Groups reveals, and
--- the one you hover when it already has a plate on screen (your target), since NOH then draws no
--- plate of its own. Each is NOH's own frame anchored under the plate's parts: nothing of the
+-- The same label under game plates (the game's or ForeverUI's): every plate
+-- on screen of a ticked group's member, and the one you hover when it already has a plate, since
+-- NOH then draws no plate of its own. Each is NOH's own frame anchored under the plate's parts: nothing of the
 -- plate itself is changed. One per plate, from a pool.
 local gameLabels, spareGameLabels = {}, {}
 

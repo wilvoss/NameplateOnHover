@@ -872,6 +872,64 @@ local function AddSparkleToggle(row, info)
     Paint()
 end
 
+-- A warning icon and a button on a row of their own below the Always On checkbox (checkRow, its
+-- row, whose label turns red), shown only while Always On is ticked and a game nameplate setting keeps
+-- it from working (ns.GlowConflicts). The button turns on what's off. Meanwhile the whole control,
+-- checkbox included, has one tooltip, saying what's wrong, in one place.
+local function AddGlowConflict(checkRow)
+    local section = currentBox.frame
+    local buttonRow = AddRow(24) -- hidden, it takes up no room
+    local button = CreateFrame("Button", nil, buttonRow, "UIPanelButtonTemplate")
+    button:SetText("Fix Conflicts")
+    button:SetSize(button:GetFontString():GetStringWidth() + 20, 20)
+    button:SetPoint("LEFT", 30, 0) -- in line with the checkbox's label
+    button:SetMotionScriptsWhileDisabled(true)
+    local icon = CreateFrame("Frame", nil, buttonRow)
+    icon:SetSize(20, 20)
+    icon:SetPoint("RIGHT", button, "LEFT", -5, 0) -- under the checkbox
+    icon:EnableMouse(true)
+    local art = icon:CreateTexture(nil, "ARTWORK")
+    art:SetAllPoints()
+    art:SetTexture("Interface\\DialogFrame\\UI-Dialog-Icon-AlertNew")
+
+    local function Explain()
+        local names = ns.GlowConflicts()
+        if #names == 0 then return end
+        local what = table.concat(names, " and ")
+        ShowTooltip(checkRow, section, "Always On Can't Work Yet", "The game's options have " .. what
+            .. " turned off, so your groups' nameplates can't stay on screen. Click the Fix Conflicts button to turn "
+            .. (#names > 1 and "those game settings" or "that game setting") .. " on."
+            .. (InCombatLockdown() and " You can't change this in combat." or ""))
+    end
+    buttonRow:EnableMouse(true)
+    for _, frame in ipairs({ buttonRow, button, icon }) do
+        frame:SetScript("OnEnter", Explain)
+        frame:SetScript("OnLeave", HideTooltip)
+    end
+    -- After the checkbox's own tooltip, replacing it; with no conflict Explain does nothing.
+    for _, frame in ipairs({ checkRow, checkRow.box }) do frame:HookScript("OnEnter", Explain) end
+    button:SetScript("OnClick", function()
+        ns.TurnOnGamePlates()
+        RefreshPage()
+    end)
+    refreshers[#refreshers + 1] = function()
+        local conflict = #ns.GlowConflicts() > 0
+        -- Began or ended under the mouse (a click on the checkbox or the button): the tooltip follows.
+        if conflict ~= buttonRow:IsShown() then
+            if checkRow.box:IsMouseOver() or checkRow.text:IsMouseOver() then
+                checkRow:GetScript("OnEnter")(checkRow)
+                Explain() -- GetScript may leave out the hook above
+            elseif not conflict and buttonRow:IsMouseOver() then
+                HideTooltip()
+            end
+        end
+        buttonRow:SetShown(conflict)
+        -- The game's warning red. The checkbox's own refresher, run just before, sets the usual colour.
+        if conflict then checkRow.text:SetTextColor(1, 0.125, 0.125) end
+        button:SetEnabled(not InCombatLockdown())
+    end
+end
+
 -- Each Glow preview card's own sliders, under its sample: its look's Speed and Intensity, from 1
 -- to 5, each a small gold label, a slider and the chosen number. Every look keeps its own (see
 -- ns.GetGlowSetting in Card.lua); moving one changes that look at once.
@@ -1700,33 +1758,17 @@ function ns.CreateOptions()
     end
     TypeColumn(nil)
 
-    -- "Groups" (left) and "Ignored" (right), each in its own box.
+    -- "Group Focus" (left) and "Ignored" (right), each in its own box.
     -- These add to the unit types above: a ticked group shows even if its type is unticked.
     StartBox()
-    local revealHeader = AddHeader("Groups", function()
+    AddHeader("Group Focus", function()
         -- With Always On on, in the ForeverUI note's blue (but grey with the rest of the page).
-        if db.revealAlways then
+        if db.alwaysOn and ns.AnyGroupTicked() then
             local text = "Nearby members of the selected group will display their nameplates all of the time."
             return PageEnabled() and (BLUE_CODE .. text .. "|r") or text
         end
-        return "Nearby members of a group will reveal their nameplate on hovering "
-            .. "over one member."
+        return "Members of selected groups get a nameplate on hover, whatever their unit type."
     end)
-    -- "Always On" (was "Always Show"), at the right end of the title row: one choice for every group. Off,
-    -- hovering a member shows every nearby member's nameplate; on, nearby members always have
-    -- theirs.
-    local alwaysShow = InlineToggle(revealHeader, "Always On",
-        function() return db.revealAlways end,
-        function(on) db.revealAlways = on end)
-    alwaysShow:SetPoint("RIGHT", revealHeader, "BOTTOMRIGHT", 0, 10) -- level with the title
-    -- Greyed out while no group is ticked.
-    refreshers[#refreshers + 1] = function()
-        local anyTicked = false
-        for _, info in ipairs(ns.RELATIONSHIPS) do
-            if db.relationships[info.key] then anyTicked = true end
-        end
-        alwaysShow.SetToggleEnabled(PageEnabled() and anyTicked)
-    end
     for _, info in ipairs(ns.RELATIONSHIPS) do
         local row = AddCheckbox(info.label, nil,
             function() return db.relationships[info.key] end,
@@ -1734,6 +1776,14 @@ function ns.CreateOptions()
             nil, info.tooltip)
         if info.sparkle then AddSparkleToggle(row, info) end
     end
+    -- Set apart from the groups themselves. Greyed out while no group is ticked.
+    AddRow(6)
+    AddGlowConflict(AddCheckbox("Always On and Hide Others", nil,
+        function() return db.alwaysOn end,
+        function(on) db.alwaysOn = on end,
+        nil, "Keeps nameplates on nearby members of the selected groups, and hides those of other "
+            .. "friendly players and NPCs. When off, group members get a nameplate on hover.",
+        ns.AnyGroupTicked))
 
     StartPartnerBox()
     AddHeader("Ignored", "Units in selected places never show nameplates on hover.")
@@ -1807,6 +1857,7 @@ function ns.CreateOptions()
     -- parented to UIParent, so it would otherwise stay on screen.
     page:SetScript("OnHide", HideTooltip)
     local fuiPlatesOn = nil
+    local conflicts = nil
     page:SetScript("OnUpdate", function(_, elapsed)
         sinceCheck = sinceCheck + elapsed
         if sinceCheck < 0.25 then return end
@@ -1814,8 +1865,10 @@ function ns.CreateOptions()
         local now = ns.ForeverUITooltipAtCursor()
         -- ForeverUI's nameplates switched on or off: the previews change look.
         local fuiPlates = ns.ForeverUIPlatesOn()
-        if now ~= tooltipAtCursor or fuiPlates ~= fuiPlatesOn then
-            tooltipAtCursor, fuiPlatesOn = now, fuiPlates
+        -- The game's nameplate settings changed, or combat began or ended: the Groups warning.
+        local conflictsNow = table.concat(ns.GlowConflicts(), ",") .. tostring(InCombatLockdown())
+        if now ~= tooltipAtCursor or fuiPlates ~= fuiPlatesOn or conflictsNow ~= conflicts then
+            tooltipAtCursor, fuiPlatesOn, conflicts = now, fuiPlates, conflictsNow
             RefreshPage()
         end
     end)
@@ -1876,7 +1929,7 @@ local function OpenSettings()
     if not ns.settingsCategory then return end
     -- Popped out: /noh and the minimap button open or close the settings window instead.
     if ns.db.popout then
-        if window and window:IsShown() then window:Hide() else ns.ShowWindow() end
+        if window and window:IsShown() then window:Hide() else ns.ShowWindow(true) end
         return
     end
     -- Clicked again while NOH's own opening of Options still shows NOH's page: close it, which
@@ -1887,7 +1940,9 @@ local function OpenSettings()
         return
     end
     local gameMenu = rawget(_G, "GameMenuFrame")
-    menuWasOpen = gameMenu and gameMenu:IsShown() or false
+    -- Options already opened by the player: the Menu behind it is theirs too, so it's left alone.
+    local theirs = shown and shown:IsShown() and not openedByNOH
+    menuWasOpen = theirs or (gameMenu and gameMenu:IsShown()) or false
     Settings.OpenToCategory(ns.settingsCategory:GetID())
     local settingsPanel = rawget(_G, "SettingsPanel")
     if not settingsPanel then return end
@@ -2039,6 +2094,79 @@ local function SaveWindow()
         width = window:GetWidth(), height = window:GetHeight() }
 end
 
+-- Escape closes the window while it has focus: from when it opens or is clicked until something
+-- else is clicked. The game has no such focus for windows, so clicks are watched
+-- (GLOBAL_MOUSE_DOWN). Clicking the game's Menu button takes the focus away first, so the Menu
+-- leaves the window open.
+-- Out of combat the window takes the Escape key itself, so only it closes. In combat add-ons can't
+-- choose which keys to pass on, so it goes in the game's list of windows Escape closes instead.
+local SetWindowFocus
+do
+    local focused, passesKeys = false, false
+    local watcher = CreateFrame("Frame")
+
+    local function Apply()
+        local inCombat = watcher.inCombat or InCombatLockdown()
+        if not inCombat then
+            passesKeys = pcall(window.SetPropagateKeyboardInput, window, true)
+        end
+        -- Never listens unless every other key is sure to reach the game.
+        local listens = focused and passesKeys and not inCombat
+        window:EnableKeyboard(listens)
+        local name, listed = window:GetName(), nil
+        for i, entry in ipairs(UISpecialFrames) do
+            if entry == name then listed = i end
+        end
+        local wanted = focused and not listens
+        if wanted and not listed then
+            table.insert(UISpecialFrames, name)
+        elseif listed and not wanted then
+            table.remove(UISpecialFrames, listed)
+        end
+    end
+
+    function SetWindowFocus(on)
+        focused = on
+        Apply()
+    end
+
+    local function ClickedInWindow()
+        local frames = GetMouseFoci and GetMouseFoci() or { GetMouseFocus and GetMouseFocus() or nil }
+        local frame = frames[1]
+        while frame do
+            if frame == window then return true end
+            local ok, parent = pcall(frame.GetParent, frame)
+            frame = ok and parent or nil
+        end
+        return false
+    end
+
+    watcher:RegisterEvent("GLOBAL_MOUSE_DOWN")
+    watcher:RegisterEvent("PLAYER_REGEN_DISABLED")
+    watcher:RegisterEvent("PLAYER_REGEN_ENABLED")
+    watcher:SetScript("OnEvent", function(_, event)
+        if event == "PLAYER_REGEN_DISABLED" then
+            watcher.inCombat = true -- sent just before the game locks things
+        elseif event == "PLAYER_REGEN_ENABLED" then
+            watcher.inCombat = false
+        end
+        if not window then return end
+        if event ~= "GLOBAL_MOUSE_DOWN" then
+            Apply()
+        elseif window:IsShown() then
+            SetWindowFocus(ClickedInWindow())
+        end
+    end)
+
+    function ns.WindowKeyDown(_, key)
+        if key ~= "ESCAPE" or InCombatLockdown() then return end
+        window:SetPropagateKeyboardInput(false) -- this press goes no further
+        window:Hide()
+        -- Back to passing keys on, and no longer listening.
+        C_Timer.After(0, function() SetWindowFocus(window:IsShown()) end)
+    end
+end
+
 local function CreateWindow()
     window = CreateFrame("Frame", "NameplatesOnHoverSettingsWindow", UIParent)
     window:SetFrameStrata("DIALOG")
@@ -2067,8 +2195,8 @@ local function CreateWindow()
     if not styled then StyleTooltip(window) end
     window:EnableMouse(true) -- clicks don't fall through to the world
     window:Hide()
-    -- Escape closes it, like the game's own windows.
-    if type(UISpecialFrames) == "table" then table.insert(UISpecialFrames, window:GetName()) end
+    window:EnableKeyboard(false) -- until it has focus (SetWindowFocus)
+    window:SetScript("OnKeyDown", ns.WindowKeyDown)
 
     -- The title, centred in the title bar like the game's own windows; on a frame of its own above
     -- the border, so the border's title bar art can't cover it.
@@ -2149,11 +2277,14 @@ local function CloseOptions()
     end
 end
 
-function ns.ShowWindow()
+-- keepOptions: leave the Options window open if it is (the minimap button and /noh); the Pop Out
+-- and Open buttons, on NOH's Options page, close it.
+function ns.ShowWindow(keepOptions)
     if not window then CreateWindow() end
-    CloseOptions()
+    if not keepOptions then CloseOptions() end
     window:Show()
     window:Raise()
+    SetWindowFocus(true)
     RefreshPage()
 end
 
@@ -2419,7 +2550,7 @@ SlashCmdList.NAMEPLATEONHOVER = function(msg)
         -- plate and probe results too. The one thing kept is a probe's unfinished restore (it
         -- can't put the game's settings back in combat), so the next load still does it.
         ns.RestoreProbeSettings()
-        ns.RestoreTrackerSettings()
+        ns.RestoreOldSettings()
         -- Game settings NOH couldn't put back yet (in combat) are kept, so the next load does it.
         local probeRestore = ns.db and ns.db.probeRestore
         local trackerRestore = ns.db and ns.db.trackerRestore
@@ -2447,11 +2578,23 @@ SlashCmdList.NAMEPLATEONHOVER = function(msg)
             if showResults then ShowResults() end
         end
     elseif msg == "glow" then
-        -- Every plate on screen sparkles as your target would, in the settings page preview's
-        -- colours, to try the look out. /noh glow again turns it off.
-        if ns.ToggleTestSparkle() then
-            print("|cff66ccffNameplates on Hover:|r every plate sparkles as your target would. "
-                .. "/noh glow again turns it off.")
+        -- /noh glow 8: up to 8 (5 without a number) random friendly players with a plate on screen sparkle in the settings page
+        -- preview's colours, to try the look out. /noh glow again turns it off.
+        local number = tonumber(options:match("^%d+$"))
+        if options ~= "" and not number then
+            print("|cff66ccffNameplates on Hover:|r use a whole number, such as /noh glow 5.")
+            return
+        end
+        local on, count, wanted, onHover = ns.ToggleTestSparkle(number)
+        if on then
+            print("|cff66ccffNameplates on Hover:|r "
+                .. (not ns.db.enabled and "test glow on, but NOH is off, so nothing glows until /noh on."
+                    or not ns.PreviewSparkleColors() and "test glow on, but no group's glow is on in /noh."
+                    or onHover and "test glow on. Always Show Nameplates is off, so there are no nameplates to glow,"
+                        .. " and stray ones are hidden. Hover over a friendly player to see the glow."
+                    or count == 0 and "test glow on, but no friendly player's nameplate is on screen yet."
+                    or ("test glow on for %d of the %d friendly players asked for."):format(count, wanted))
+                .. " /noh glow again turns it off.")
         else
             print("|cff66ccffNameplates on Hover:|r test sparkles off.")
         end
